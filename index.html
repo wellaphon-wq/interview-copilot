@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Interview Copilot</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+  <!-- Setup screen -->
+  <div id="setup-screen" class="screen active">
+    <div class="setup-content">
+      <h1>🎙 Interview Copilot</h1>
+      <p class="subtitle">Your AI wingman for tech interviews</p>
+
+      <div class="form-group">
+        <label for="api-base">API Base URL</label>
+        <input type="url" id="api-base" value="https://api.radium.cloud/v1" placeholder="https://api.radium.cloud/v1">
+      </div>
+
+      <div class="form-group">
+        <label for="api-token">API Token</label>
+        <input type="password" id="api-token" placeholder="Enter your Radium Cloud token">
+      </div>
+
+      <div class="form-group">
+        <label for="model">Model</label>
+        <input type="text" id="model" value="hal-1.0" placeholder="hal-1.0">
+      </div>
+
+      <div class="form-group">
+        <label for="resume-upload" class="file-label">
+          <span class="file-icon">📄</span>
+          <span class="file-text" id="file-name">Upload PDF resume</span>
+        </label>
+        <input type="file" id="resume-upload" accept=".pdf,application/pdf" hidden>
+        <p class="file-status" id="file-status"></p>
+      </div>
+
+      <button id="start-btn" class="btn-primary" disabled>Start Interview</button>
+
+      <p class="hint">Token is entered each time. Resume and chat live only in this tab.</p>
+    </div>
+  </div>
+
+  <!-- Resume review screen -->
+  <div id="review-screen" class="screen">
+    <div class="setup-content">
+      <h1>🔍 Review Extracted Text</h1>
+      <p class="subtitle">Remove any personal info you don't want sent to the LLM provider</p>
+
+      <div class="form-group">
+        <label for="resume-editor">Extracted resume text</label>
+        <textarea id="resume-editor" rows="14" placeholder="PDF text will appear here..."></textarea>
+      </div>
+
+      <p class="hint">Tip: delete your full name, phone, email, address — keep skills and experience.</p>
+
+      <div class="btn-row">
+        <button id="upload-different-btn" class="btn-secondary">Upload Different File</button>
+        <button id="continue-btn" class="btn-primary">Continue to Interview</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interview screen -->
+  <div id="interview-screen" class="screen">
+    <header class="interview-header">
+      <div class="header-status">
+        <span class="status-dot" id="api-status"></span>
+        <span class="status-label">API</span>
+      </div>
+      <div class="header-title">Interview Copilot</div>
+      <button id="reset-btn" class="icon-btn" title="New interview">↺</button>
+    </header>
+
+    <div class="chat-area" id="chat-area">
+      <div class="welcome-msg">
+        <p>👋 Ready for your interview!</p>
+        <p>Tap the mic button, ask a question, tap again — get the answer.</p>
+      </div>
+    </div>
+
+    <div class="input-area">
+      <div class="manual-input-row">
+        <input type="text" id="manual-input" placeholder="Or type a question manually...">
+        <button id="send-manual" class="icon-btn send-btn">➤</button>
+      </div>
+
+      <div class="mic-wrapper">
+        <button id="mic-btn" class="mic-btn">
+          <span class="mic-icon">🎤</span>
+          <span class="mic-timer" id="mic-timer">00:00</span>
+        </button>
+        <p class="mic-hint" id="mic-hint">Tap to start listening</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
