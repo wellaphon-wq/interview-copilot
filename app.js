@@ -196,15 +196,32 @@ async function handleTranscript(text) {
 
 // --- LLM API (OpenAI-compatible) ------------------------------------------
 
+const DEFAULT_API_BASE = 'https://api.radium.cloud/v1';
+const PROXY_WORKER = 'https://cold-fog-2fd4.wellaphon.workers.dev/';
+
 // Normalize the base URL: accept "api.radium.cloud/v1" without scheme too.
 function apiBase() {
-  let base = (state.config.baseUrl || '').trim().replace(/\/+$/, '');
+  let base = (state.config.baseUrl || DEFAULT_API_BASE).trim().replace(/\/+$/, '');
   if (base && !/^https?:\/\//i.test(base)) base = 'https://' + base;
   return base;
 }
 
+// Build the final request URL. If the configured base is a *.workers.dev
+// proxy, route through it as ?url=<real endpoint> (that's how the deployed
+// cors-proxy worker expects requests). Otherwise hit the API directly.
+function apiUrl(path) {
+  const base = apiBase();
+  if (/\.workers\.dev(\/|$)/i.test(base)) {
+    const target = encodeURIComponent(PROXY_TARGET + path);
+    return PROXY_WORKER + '?url=' + target;
+  }
+  return base + path;
+}
+
+const PROXY_TARGET = DEFAULT_API_BASE;
+
 async function askLLM(question) {
-  const url = apiBase() + '/chat/completions';
+  const url = apiUrl('/chat/completions');
 
   const systemPrompt = buildSystemPrompt();
 
@@ -509,7 +526,7 @@ function bindEvents() {
 
 async function checkApiConnection() {
   const dot = document.getElementById('api-status');
-  const url = apiBase() + '/models';
+  const url = apiUrl('/models');
   dot.className = 'status-dot pending';
 
   // Use AbortController instead of AbortSignal.timeout (Safari <16 support)
@@ -532,7 +549,37 @@ async function checkApiConnection() {
   } catch (err) {
     clearTimeout(timer);
     dot.className = 'status-dot';
+    // If direct connection failed and we weren't using the proxy yet, retry via worker
+    if (!/\.workers\.dev/i.test(apiBase())) {
+      addBanner('Direct API unreachable, retrying via proxy…', 'info');
+      const ok = await checkViaProxy();
+      if (ok) {
+        state.config.baseUrl = PROXY_WORKER;
+        document.getElementById('api-base').value = PROXY_WORKER;
+        saveConfig();
+        dot.className = 'status-dot ok';
+        addBanner('Connected through proxy. Works on mobile now.', 'success');
+        return;
+      }
+    }
     addBanner('Could not connect to API. Make sure VPN/internet is working.', 'error');
+  }
+}
+
+async function checkViaProxy() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch(PROXY_WORKER + '?url=' + encodeURIComponent(PROXY_TARGET + '/models'), {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${state.config.token}` },
+      signal: controller.signal,
+    });
+    return resp.ok || resp.status === 401; // any HTTP response means proxy+network path works
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

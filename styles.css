@@ -509,6 +509,12 @@ html, body {
   border: 1px solid rgba(88,166,255,0.25);
 }
 
+.banner-success {
+  background: rgba(63,185,80,0.12);
+  color: var(--success, #3fb950);
+  border: 1px solid rgba(63,185,80,0.25);
+}
+
 /* Hide scrollbars */
 .chat-area::-webkit-scrollbar,
 .setup-content::-webkit-scrollbar {
