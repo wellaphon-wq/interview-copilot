@@ -74,3 +74,14 @@ https://YOUR_USERNAME.github.io/REPO_NAME/
 ## License
 
 MIT — do whatever you want.
+
+## Mobile / VPN connectivity (CORS proxy)
+
+If the phone shows "Could not connect to API" even though the internet works,
+api.radium.cloud is likely blocked on that network. The app automatically falls
+back to a Cloudflare Worker proxy (`cors-proxy-worker.js`) and switches the
+API Base URL to `https://cold-fog-2fd4.wellaphon.workers.dev/v1`.
+
+To redeploy the worker: dash.cloudflare.com → Workers → Create → paste
+`cors-proxy-worker.js` → Deploy. The worker supports both path-style
+(`/v1/models`) and `?url=` request forms.

@@ -206,57 +206,88 @@ function apiBase() {
   return base;
 }
 
-// Build the final request URL. If the configured base is a *.workers.dev
-// proxy, route through it as ?url=<real endpoint> (that's how the deployed
-// cors-proxy worker expects requests). Otherwise hit the API directly.
+// If the base URL is a workers.dev proxy, requests go through it.
+// New-style worker supports path passthrough (/v1/models); for the old
+// deployed one (expects ?url=) fetchViaProxy handles the fallback.
 function apiUrl(path) {
-  const base = apiBase();
-  if (/\.workers\.dev(\/|$)/i.test(base)) {
-    const target = encodeURIComponent(PROXY_TARGET + path);
-    return PROXY_WORKER + '?url=' + target;
-  }
-  return base + path;
+  return apiBase() + path;
 }
 
+// Proxy fallback: works with BOTH worker versions —
+// old deployed one (?url= query param) and new path-style one.
 const PROXY_TARGET = DEFAULT_API_BASE;
 
-async function askLLM(question) {
-  const url = apiUrl('/chat/completions');
-
-  const systemPrompt = buildSystemPrompt();
-
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    ...state.chatHistory.map(m => ({ role: m.role, content: m.text })),
-    { role: 'user', content: question },
+async function fetchViaProxy(path, init) {
+  const urls = [
+    PROXY_WORKER.replace(/\/+$/, '') + path,                       // path-style worker
+    PROXY_WORKER + '?url=' + encodeURIComponent(PROXY_TARGET + path), // url-param worker
   ];
+  let lastErr;
+  for (const u of urls) {
+    try {
+      const resp = await fetch(u, init);
+      if (resp.status !== 400) return resp; // 400 = old worker without ?url=, try next form
+      lastErr = new Error('proxy rejected ' + u);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
+}
+
+async function askLLM(question) {
+  const isProxy = /\.workers\.dev/i.test(apiBase());
+  const url = apiUrl('/chat/completions');
+  const body = JSON.stringify({
+    model: state.config.model,
+    messages: [
+      { role: 'system', content: buildSystemPrompt() },
+      ...state.chatHistory.map(m => ({ role: m.role, content: m.text })),
+      { role: 'user', content: question },
+    ],
+    temperature: 0.6,
+    max_tokens: 512,
+  });
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 45000);
 
   let resp;
   try {
-    resp = await fetch(url, {
+    const doFetch = () => fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${state.config.token}`,
       },
-      body: JSON.stringify({
-        model: state.config.model,
-        messages,
-        temperature: 0.6,
-        max_tokens: 512,
-      }),
+      body,
       signal: controller.signal,
     });
+
+    resp = await doFetch();
+
+    // Old-style worker (expects ?url=) returns 400 for path-style calls —
+    // retry through the proxy using the ?url= form and switch base to it.
+    if (resp.status === 400 && !isProxy) {
+      resp = await fetchViaProxy('/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${state.config.token}`,
+        },
+        body,
+      });
+      state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
+      document.getElementById('api-base').value = state.config.baseUrl;
+      saveConfig();
+    }
   } finally {
     clearTimeout(timeout);
   }
 
   if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    throw new Error(`${resp.status} ${resp.statusText}${body ? ': ' + body : ''}`);
+    const errBody = await resp.text().catch(() => '');
+    throw new Error(`${resp.status} ${resp.statusText}${errBody ? ': ' + errBody : ''}`);
   }
 
   const data = await resp.json();
@@ -526,60 +557,57 @@ function bindEvents() {
 
 async function checkApiConnection() {
   const dot = document.getElementById('api-status');
-  const url = apiUrl('/models');
   dot.className = 'status-dot pending';
 
-  // Use AbortController instead of AbortSignal.timeout (Safari <16 support)
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const headers = { 'Authorization': `Bearer ${state.config.token}` };
+
+  // Helper: fetch with AbortController (Safari <16 has no AbortSignal.timeout)
+  const timedFetch = (url, init, ms) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    return fetch(url, { ...init, signal: controller.signal })
+      .finally(() => clearTimeout(timer));
+  };
 
   try {
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${state.config.token}` },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (resp.ok) {
-      dot.className = 'status-dot ok';
-    } else {
-      dot.className = 'status-dot';
-      addBanner(`API returned error: ${resp.status}. Check your token.`, 'error');
+    // If user configured the proxy directly, use it (both URL forms supported)
+    if (/\.workers\.dev/i.test(apiBase())) {
+      const resp = await fetchViaProxy('/v1/models', { method: 'GET', headers });
+      finishStatus(resp, dot);
+      return;
     }
+
+    // Otherwise try direct first
+    const resp = await timedFetch(apiUrl('/models'), { method: 'GET', headers }, 8000);
+    finishStatus(resp, dot);
   } catch (err) {
-    clearTimeout(timer);
     dot.className = 'status-dot';
-    // If direct connection failed and we weren't using the proxy yet, retry via worker
-    if (!/\.workers\.dev/i.test(apiBase())) {
-      addBanner('Direct API unreachable, retrying via proxy…', 'info');
-      const ok = await checkViaProxy();
-      if (ok) {
-        state.config.baseUrl = PROXY_WORKER;
-        document.getElementById('api-base').value = PROXY_WORKER;
-        saveConfig();
-        dot.className = 'status-dot ok';
-        addBanner('Connected through proxy. Works on mobile now.', 'success');
-        return;
-      }
+    // Direct connection failed (blocked by VPN/network or CORS) — retry via worker
+    addBanner('Direct API unreachable, retrying via proxy…', 'info');
+    try {
+      const resp = await fetchViaProxy('/v1/models', { method: 'GET', headers });
+      state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
+      document.getElementById('api-base').value = state.config.baseUrl;
+      saveConfig();
+      dot.className = 'status-dot ok';
+      addBanner(
+        resp.ok
+          ? 'Connected through proxy ✓'
+          : `Connected through proxy (API says ${resp.status} — check your token).`,
+        resp.ok ? 'success' : 'error'
+      );
+    } catch (_) {
+      addBanner('Could not connect to API. Make sure VPN/internet is working.', 'error');
     }
-    addBanner('Could not connect to API. Make sure VPN/internet is working.', 'error');
   }
 }
 
-async function checkViaProxy() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const resp = await fetch(PROXY_WORKER + '?url=' + encodeURIComponent(PROXY_TARGET + '/models'), {
-      method: 'GET',
-      headers: { 'Authorization': `Bearer ${state.config.token}` },
-      signal: controller.signal,
-    });
-    return resp.ok || resp.status === 401; // any HTTP response means proxy+network path works
-  } catch (_) {
-    return false;
-  } finally {
-    clearTimeout(timer);
+function finishStatus(resp, dot) {
+  if (resp.ok) {
+    dot.className = 'status-dot ok';
+  } else {
+    dot.className = 'status-dot';
+    addBanner(`API returned error: ${resp.status}. Check your token.`, 'error');
   }
 }
 
