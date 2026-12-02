@@ -20,7 +20,7 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
 2. Enter:
    - **API Base URL** — `https://api.radium.cloud/v1`
    - **API Token** — your Radium Cloud token
-   - **Model** — `hal-1.0` (or any other)
+   - **Model** — `hal-2.0` (hal-1.0/clarke-1.0 currently return empty text upstream)
 3. Upload a PDF resume
 4. Tap **Review** to edit / redact personal info
 5. Tap **Continue to Interview**

@@ -28,7 +28,12 @@ function init() {
 
 // --- Config (localStorage) ------------------------------------------------
 
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
+// Radium's real model ids (verified via GET /v1/models):
+// hal-1.0, clarke-1.0, hal-2.0, hal-2.0-preview, tycho-1.0.
+// NOTE: hal-1.0 and clarke-1.0 currently return EMPTY text from the API —
+// use hal-2.0 until upstream is fixed.
+const DEFAULT_MODEL = 'hal-2.0';
+const STALE_MODELS = ['hal-1.0', 'claude-sonnet-4-5']; // old defaults to discard
 
 function loadConfig() {
   const raw = localStorage.getItem(LS_KEY);
@@ -38,8 +43,8 @@ function loadConfig() {
     if (cfg.baseUrl) {
       document.getElementById('api-base').value = cfg.baseUrl;
     }
-    if (cfg.model && cfg.model !== 'hal-1.0') {
-      // Ignore the stale OpenAI-era default so the new default shows through
+    if (cfg.model && !STALE_MODELS.includes(cfg.model)) {
+      // Ignore stale defaults from earlier deploys so the new default shows through
       document.getElementById('model').value = cfg.model;
     }
     // Token is NOT restored for security
@@ -227,21 +232,34 @@ function apiUrl(path) {
   return apiBase() + path;
 }
 
-// Proxy fallback: works with BOTH worker versions —
-// old deployed one (?url= query param) and new path-style one.
-const PROXY_TARGET = DEFAULT_API_BASE;
+// Proxy fallback. The currently deployed cold-fog-2fd4 worker only supports
+// the ?url=<full-target-url> form (path-style returns its own 400 page), so
+// try ?url= FIRST, then path-style as a forward-compat fallback for a newer
+// worker. Only retry on 400 when the body is the worker's plain-text
+// "Missing ?url=" page — never on an API 400 (that would mask real errors).
+const PROXY_TARGET = DEFAULT_API_BASE; // https://api.radium.cloud/v1
+
+function looksLikeWorkerUsagePage(resp) {
+  return resp.clone().text()
+    .then(t => /missing \?url=/i.test(t))
+    .catch(() => false);
+}
 
 async function fetchViaProxy(path, init) {
-  const urls = [
-    PROXY_WORKER.replace(/\/+$/, '') + path,                       // path-style worker
-    PROXY_WORKER + '?url=' + encodeURIComponent(PROXY_TARGET + path), // url-param worker
+  const fullTarget = PROXY_TARGET + path; // e.g. .../v1/messages
+  const attempts = [
+    PROXY_WORKER + '?url=' + encodeURIComponent(fullTarget), // deployed worker style
+    PROXY_WORKER.replace(/\/+$/, '') + '/v1' + path,         // path-style worker
   ];
   let lastErr;
-  for (const u of urls) {
+  for (const u of attempts) {
     try {
       const resp = await fetch(u, init);
-      if (resp.status !== 400) return resp; // 400 = old worker without ?url=, try next form
-      lastErr = new Error('proxy rejected ' + u);
+      if (resp.status === 400 && await looksLikeWorkerUsagePage(resp)) {
+        lastErr = new Error('proxy rejected ' + u);
+        continue; // this worker form not supported — try the next one
+      }
+      return resp; // real API response (ok or error) — pass it through
     } catch (e) {
       lastErr = e;
     }
@@ -278,10 +296,10 @@ async function askLLM(question) {
 
     resp = await doFetch();
 
-    // Old-style worker (expects ?url=) returns 400 for path-style calls —
-    // retry through the proxy using the ?url= form and switch base to it.
-    if (resp.status === 400 && !isProxy) {
-      resp = await fetchViaProxy('/v1/messages', {
+    // If the direct call was answered by an old ?url=-only worker (its 400
+    // usage page), retry through the proxy using the ?url= form.
+    if (resp.status === 400 && !isProxy && await looksLikeWorkerUsagePage(resp)) {
+      resp = await fetchViaProxy('/messages', {
         method: 'POST',
         headers: apiHeaders(),
         body,
@@ -296,7 +314,9 @@ async function askLLM(question) {
 
   if (!resp.ok) {
     const errBody = await resp.text().catch(() => '');
-    throw new Error(`${resp.status} ${resp.statusText}${errBody ? ': ' + errBody : ''}`);
+    let detail = errBody.slice(0, 200);
+    try { detail = JSON.parse(errBody).error?.message || detail; } catch (_) { /* keep raw */ }
+    throw new Error(`${resp.status}${detail ? ': ' + detail : ' ' + resp.statusText}`);
   }
 
   const data = await resp.json();
@@ -306,7 +326,7 @@ async function askLLM(question) {
     : (typeof data.content === 'string' ? data.content.trim() : '');
 
   if (!answer) {
-    throw new Error('API returned an empty response');
+    throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — pick another model (e.g. hal-2.0)`);
   }
 
   state.chatHistory.push({ role: 'user', text: question });
@@ -579,12 +599,12 @@ async function checkApiConnection() {
       .finally(() => clearTimeout(timer));
   };
 
-  // Health check via the Anthropic Messages endpoint with a 1-token ping.
-  // (/v1/models exists on Radium but not on generic Anthropic-compatible bases,
-  // so /messages is the more universal probe.)
+  // Health check via the Anthropic Messages endpoint with a small ping.
+  // max_tokens must be big enough for real output: Radium's reasoning models
+  // spend the whole budget on hidden thinking below ~16 tokens and return "".
   const pingBody = JSON.stringify({
     model: state.config.model || DEFAULT_MODEL,
-    max_tokens: 1,
+    max_tokens: 16,
     messages: [{ role: 'user', content: 'ping' }],
   });
   const pingInit = { method: 'POST', headers: apiHeaders(), body: pingBody };
@@ -592,7 +612,7 @@ async function checkApiConnection() {
   try {
     // If user configured the proxy directly, use it (both URL forms supported)
     if (/\.workers\.dev/i.test(apiBase())) {
-      const resp = await fetchViaProxy('/v1/messages', pingInit);
+      const resp = await fetchViaProxy('/messages', pingInit);
       finishStatus(resp, dot);
       return;
     }
@@ -605,17 +625,11 @@ async function checkApiConnection() {
     // Direct connection failed (blocked by VPN/network or CORS) — retry via worker
     addBanner('Direct API unreachable, retrying via proxy…', 'info');
     try {
-      const resp = await fetchViaProxy('/v1/messages', pingInit);
+      const resp = await fetchViaProxy('/messages', pingInit);
       state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
       document.getElementById('api-base').value = state.config.baseUrl;
       saveConfig();
-      dot.className = 'status-dot ok';
-      addBanner(
-        resp.ok
-          ? 'Connected through proxy ✓'
-          : `Connected through proxy (API says ${resp.status} — check your token).`,
-        resp.ok ? 'success' : 'error'
-      );
+      finishStatus(resp, dot);
     } catch (_) {
       addBanner('Could not connect to API. Make sure VPN/internet is working.', 'error');
     }
@@ -625,9 +639,21 @@ async function checkApiConnection() {
 function finishStatus(resp, dot) {
   if (resp.ok) {
     dot.className = 'status-dot ok';
+    addBanner('API connected ✓', 'success');
   } else {
     dot.className = 'status-dot';
-    addBanner(`API returned error: ${resp.status}. Check your token.`, 'error');
+    resp.text().then(body => {
+      let detail = body.slice(0, 200);
+      try { detail = JSON.parse(body).error?.message || detail; } catch (_) { /* raw */ }
+      const hint = resp.status === 401 || resp.status === 403
+        ? 'Check your token.'
+        : resp.status === 404
+          ? 'Check the API Base URL and model name.'
+          : '';
+      addBanner(`API error ${resp.status}${detail ? ': ' + detail : ''}. ${hint}`, 'error');
+    }).catch(() => {
+      addBanner(`API returned error: ${resp.status}. Check your token.`, 'error');
+    });
   }
 }
 
