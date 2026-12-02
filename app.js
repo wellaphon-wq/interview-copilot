@@ -28,6 +28,8 @@ function init() {
 
 // --- Config (localStorage) ------------------------------------------------
 
+const DEFAULT_MODEL = 'claude-sonnet-4-5';
+
 function loadConfig() {
   const raw = localStorage.getItem(LS_KEY);
   if (!raw) return;
@@ -36,7 +38,8 @@ function loadConfig() {
     if (cfg.baseUrl) {
       document.getElementById('api-base').value = cfg.baseUrl;
     }
-    if (cfg.model) {
+    if (cfg.model && cfg.model !== 'hal-1.0') {
+      // Ignore the stale OpenAI-era default so the new default shows through
       document.getElementById('model').value = cfg.model;
     }
     // Token is NOT restored for security
@@ -55,7 +58,7 @@ function saveConfig() {
 function readConfigFromForm() {
   state.config.baseUrl = document.getElementById('api-base').value.trim();
   state.config.token = document.getElementById('api-token').value.trim();
-  state.config.model = document.getElementById('model').value.trim() || 'hal-1.0';
+  state.config.model = document.getElementById('model').value.trim() || DEFAULT_MODEL;
 }
 
 // --- PDF (pdf.js) ---------------------------------------------------------
@@ -194,7 +197,7 @@ async function handleTranscript(text) {
   }
 }
 
-// --- LLM API (OpenAI-compatible) ------------------------------------------
+// --- LLM API (Anthropic Messages format) ----------------------------------
 
 const DEFAULT_API_BASE = 'https://api.radium.cloud/v1';
 const PROXY_WORKER = 'https://cold-fog-2fd4.wellaphon.workers.dev/';
@@ -204,6 +207,17 @@ function apiBase() {
   let base = (state.config.baseUrl || DEFAULT_API_BASE).trim().replace(/\/+$/, '');
   if (base && !/^https?:\/\//i.test(base)) base = 'https://' + base;
   return base;
+}
+
+// Auth + protocol headers for the Radium API.
+// Note: Radium uses "Authorization: Bearer <token>" (not x-api-key like
+// api.anthropic.com) but speaks the Anthropic Messages format on /v1/messages.
+function apiHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${state.config.token}`,
+    'anthropic-version': '2023-06-01',
+  };
 }
 
 // If the base URL is a workers.dev proxy, requests go through it.
@@ -237,11 +251,12 @@ async function fetchViaProxy(path, init) {
 
 async function askLLM(question) {
   const isProxy = /\.workers\.dev/i.test(apiBase());
-  const url = apiUrl('/chat/completions');
+  const url = apiUrl('/messages');
+  // Anthropic Messages format: system is a top-level param, not a message.
   const body = JSON.stringify({
-    model: state.config.model,
+    model: state.config.model || DEFAULT_MODEL,
+    system: buildSystemPrompt(),
     messages: [
-      { role: 'system', content: buildSystemPrompt() },
       ...state.chatHistory.map(m => ({ role: m.role, content: m.text })),
       { role: 'user', content: question },
     ],
@@ -256,10 +271,7 @@ async function askLLM(question) {
   try {
     const doFetch = () => fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${state.config.token}`,
-      },
+      headers: apiHeaders(),
       body,
       signal: controller.signal,
     });
@@ -269,12 +281,9 @@ async function askLLM(question) {
     // Old-style worker (expects ?url=) returns 400 for path-style calls —
     // retry through the proxy using the ?url= form and switch base to it.
     if (resp.status === 400 && !isProxy) {
-      resp = await fetchViaProxy('/v1/chat/completions', {
+      resp = await fetchViaProxy('/v1/messages', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${state.config.token}`,
-        },
+        headers: apiHeaders(),
         body,
       });
       state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
@@ -291,7 +300,10 @@ async function askLLM(question) {
   }
 
   const data = await resp.json();
-  const answer = data.choices?.[0]?.message?.content?.trim() || '';
+  // Anthropic response: content is an array of blocks [{type:'text', text:'...'}]
+  const answer = Array.isArray(data.content)
+    ? data.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+    : (typeof data.content === 'string' ? data.content.trim() : '');
 
   if (!answer) {
     throw new Error('API returned an empty response');
@@ -559,8 +571,6 @@ async function checkApiConnection() {
   const dot = document.getElementById('api-status');
   dot.className = 'status-dot pending';
 
-  const headers = { 'Authorization': `Bearer ${state.config.token}` };
-
   // Helper: fetch with AbortController (Safari <16 has no AbortSignal.timeout)
   const timedFetch = (url, init, ms) => {
     const controller = new AbortController();
@@ -569,23 +579,33 @@ async function checkApiConnection() {
       .finally(() => clearTimeout(timer));
   };
 
+  // Health check via the Anthropic Messages endpoint with a 1-token ping.
+  // (/v1/models exists on Radium but not on generic Anthropic-compatible bases,
+  // so /messages is the more universal probe.)
+  const pingBody = JSON.stringify({
+    model: state.config.model || DEFAULT_MODEL,
+    max_tokens: 1,
+    messages: [{ role: 'user', content: 'ping' }],
+  });
+  const pingInit = { method: 'POST', headers: apiHeaders(), body: pingBody };
+
   try {
     // If user configured the proxy directly, use it (both URL forms supported)
     if (/\.workers\.dev/i.test(apiBase())) {
-      const resp = await fetchViaProxy('/v1/models', { method: 'GET', headers });
+      const resp = await fetchViaProxy('/v1/messages', pingInit);
       finishStatus(resp, dot);
       return;
     }
 
     // Otherwise try direct first
-    const resp = await timedFetch(apiUrl('/models'), { method: 'GET', headers }, 8000);
+    const resp = await timedFetch(apiUrl('/messages'), pingInit, 8000);
     finishStatus(resp, dot);
   } catch (err) {
     dot.className = 'status-dot';
     // Direct connection failed (blocked by VPN/network or CORS) — retry via worker
     addBanner('Direct API unreachable, retrying via proxy…', 'info');
     try {
-      const resp = await fetchViaProxy('/v1/models', { method: 'GET', headers });
+      const resp = await fetchViaProxy('/v1/messages', pingInit);
       state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
       document.getElementById('api-base').value = state.config.baseUrl;
       saveConfig();

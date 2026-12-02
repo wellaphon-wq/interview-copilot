@@ -6,7 +6,7 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
 
 1. **Reads PDF resumes** — extracts text via pdf.js directly in the browser
 2. **Listens to interviewer questions** — via Web Speech API (English)
-3. **Answers like a candidate** — via LLM (Radium Cloud / any OpenAI-compatible API)
+3. **Answers like a candidate** — via LLM (Radium Cloud, Anthropic Messages format)
 
 ## Screenshots
 
@@ -51,7 +51,7 @@ https://YOUR_USERNAME.github.io/REPO_NAME/
 |-----------|--------------|
 | PDF parsing | pdf.js (CDN) |
 | Speech recognition | Web Speech API (SpeechRecognition) |
-| LLM API | OpenAI-compatible (Radium Cloud) |
+| LLM API | Anthropic Messages format (`/v1/messages`, Bearer auth) via Radium Cloud |
 | Styles | vanilla CSS, mobile-first |
 | Deploy | GitHub Pages (static) |
 
