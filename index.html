@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Interview Copilot</title>
@@ -18,23 +18,17 @@
 
       <div class="form-group">
         <label for="api-base">API Base URL</label>
-        <input type="url" id="api-base" value="https://api.radium.cloud/v1" placeholder="https://api.radium.cloud/v1">
+        <input type="text" inputmode="url" id="api-base" value="https://api.radium.cloud/v1" placeholder="https://api.radium.cloud/v1" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">
         <label for="api-token">API Token</label>
-        <input type="password" id="api-token" placeholder="Enter your Radium Cloud token">
+        <input type="password" id="api-token" placeholder="Enter your Radium Cloud token" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">
         <label for="model">Model</label>
-        <input type="text" id="model" value="hal-1.0" placeholder="hal-1.0">
-      </div>
-
-      <div class="form-group">
-        <label for="cors-proxy">CORS Proxy URL (optional)</label>
-        <input type="url" id="cors-proxy" placeholder="https://your-worker.workers.dev/?url=">
-        <p class="hint-inline">Required for hosting on github.io — needed to bypass API CORS restrictions</p>
+        <input type="text" id="model" value="hal-1.0" placeholder="hal-1.0" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">

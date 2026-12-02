@@ -21,7 +21,6 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
    - **API Base URL** — `https://api.radium.cloud/v1`
    - **API Token** — your Radium Cloud token
    - **Model** — `hal-1.0` (or any other)
-   - **CORS Proxy URL** — required for GitHub Pages (see below)
 3. Upload a PDF resume
 4. Tap **Review** to edit / redact personal info
 5. Tap **Continue to Interview**
@@ -46,20 +45,6 @@ Your site will be at:
 https://YOUR_USERNAME.github.io/REPO_NAME/
 ```
 
-## ⚠️ CORS Proxy required
-
-Radium Cloud's API only allows CORS from `https://deploy.radium.cloud`. When hosting on GitHub Pages (`github.io`), you **must** use a CORS proxy.
-
-### Free option: Cloudflare Worker (recommended)
-
-1. Sign up at [cloudflare.com](https://cloudflare.com) (free tier — 100K req/day)
-2. Go to **Workers & Pages → Create**
-3. Paste the code from `cors-proxy-worker.js` in this repo
-4. Get your worker URL: `https://your-worker.YOUR_SUBDOMAIN.workers.dev/`
-5. In Interview Copilot settings, enter proxy URL as: `https://your-worker.YOUR_SUBDOMAIN.workers.dev/?url=`
-
-No credit card needed. 100K requests/day is more than enough for interviews.
-
 ## Tech stack
 
 | Component | Library / API |
@@ -69,12 +54,11 @@ No credit card needed. 100K requests/day is more than enough for interviews.
 | LLM API | OpenAI-compatible (Radium Cloud) |
 | Styles | vanilla CSS, mobile-first |
 | Deploy | GitHub Pages (static) |
-| CORS proxy | Cloudflare Worker (free) |
 
 ## Security
 
 - **API Token** — never saved to localStorage, entered each session
-- **Base URL, model, proxy** — saved to localStorage for convenience
+- **Base URL, model** — saved to localStorage for convenience
 - **Resume and chat** — live only in tab memory, never leave the browser
 - **No backend** — everything is client-side
 
