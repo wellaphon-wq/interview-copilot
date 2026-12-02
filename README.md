@@ -1,75 +1,92 @@
 # 🎙 Interview Copilot
 
-AI-помощник для технических собеседований. Работает полностью в браузере на iPhone (Chrome / Safari). Деплоится бесплатно на GitHub Pages.
+AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome / Safari). Deploys free to GitHub Pages.
 
-## Что делает?
+## What it does?
 
-1. **Читает PDF-резюме** — извлекает текст через pdf.js прямо в браузере
-2. **Слушает вопросы интервьюера** — через Web Speech API (русский язык)
-3. **Отвечает как кандидат** — через LLM (Radium Cloud / любой OpenAI-compatible API)
+1. **Reads PDF resumes** — extracts text via pdf.js directly in the browser
+2. **Listens to interviewer questions** — via Web Speech API (English)
+3. **Answers like a candidate** — via LLM (Radium Cloud / any OpenAI-compatible API)
 
-## Скриншоты
+## Screenshots
 
-| Экран настроек | Экран собеседования |
-|---------------|-------------------|
-| ![setup](docs/setup.png) | ![chat](docs/chat.png) |
+| Setup screen | Chat screen |
+|-------------|------------|
+| (add yours) | (add yours) |
 
-## Как пользоваться (iPhone)
+## Usage (iPhone)
 
-1. Открываешь страницу в Chrome или Safari
-2. Вводишь:
-   - **API Base URL** — `https://api.radium.cloud/v1` (или свой прокси)
-   - **API Token** — твой токен Radium Cloud
-   - **Модель** — `hal-1.0` (или любая другая)
-3. Загружаешь PDF-резюме
-4. Нажимаешь **«Начать собеседование»**
+1. Open the page in Chrome or Safari
+2. Enter:
+   - **API Base URL** — `https://api.radium.cloud/v1`
+   - **API Token** — your Radium Cloud token
+   - **Model** — `hal-1.0` (or any other)
+   - **CORS Proxy URL** — required for GitHub Pages (see below)
+3. Upload a PDF resume
+4. Tap **Review** to edit / redact personal info
+5. Tap **Continue to Interview**
 
-### Во время собеседования:
+### During the interview:
 
-- **🎤 Нажми кнопку микрофона** → приложение слушает вопрос интервьюера
-- **Нажми ещё раз** → запись останавливается, через 2 секунды приходит ответ
-- Пока LLM думает — видишь анимацию «...» и время записи
-- В любой момень можно **ввести вопрос руками** — поле ввода над микрофоном
+- **🎤 Tap the mic button** → app listens to the interviewer
+- **Tap again** → recording stops, answer arrives in ~2-3 seconds
+- While LLM thinks — you see a «...» typing animation
+- You can **type a question manually** in the field above the mic
 
-## Деплой на GitHub Pages (5 минут)
+## Deploy to GitHub Pages (5 min)
 
 ```bash
-# 1. Создай репозиторий на GitHub
-# 2. Закинь файлы из этой папки
+# 1. Create a repo on GitHub
+# 2. Push these files
 # 3. Settings → Pages → Source: Deploy from a branch → main / (root)
 ```
 
-Всё. Приложение будет доступно по адресу:
+Your site will be at:
 ```
 https://YOUR_USERNAME.github.io/REPO_NAME/
 ```
 
-## Технологии
+## ⚠️ CORS Proxy required
 
-| Компонент | Библиотека / API |
-|-----------|-----------------|
-| PDF-парсинг | pdf.js (CDN) |
-| Распознавание речи | Web Speech API (SpeechRecognition) |
+Radium Cloud's API only allows CORS from `https://deploy.radium.cloud`. When hosting on GitHub Pages (`github.io`), you **must** use a CORS proxy.
+
+### Free option: Cloudflare Worker (recommended)
+
+1. Sign up at [cloudflare.com](https://cloudflare.com) (free tier — 100K req/day)
+2. Go to **Workers & Pages → Create**
+3. Paste the code from `cors-proxy-worker.js` in this repo
+4. Get your worker URL: `https://your-worker.YOUR_SUBDOMAIN.workers.dev/`
+5. In Interview Copilot settings, enter proxy URL as: `https://your-worker.YOUR_SUBDOMAIN.workers.dev/?url=`
+
+No credit card needed. 100K requests/day is more than enough for interviews.
+
+## Tech stack
+
+| Component | Library / API |
+|-----------|--------------|
+| PDF parsing | pdf.js (CDN) |
+| Speech recognition | Web Speech API (SpeechRecognition) |
 | LLM API | OpenAI-compatible (Radium Cloud) |
-| Стили | vanilla CSS, mobile-first |
-| Деплой | GitHub Pages (static) |
+| Styles | vanilla CSS, mobile-first |
+| Deploy | GitHub Pages (static) |
+| CORS proxy | Cloudflare Worker (free) |
 
-## Безопасность
+## Security
 
-- **Токен API** — не сохраняется в localStorage, вводится каждый раз
-- **Base URL и модель** — сохраняются в localStorage для удобства
-- **Резюме и чат** — живут только в памяти вкладки, никуда не уходят
-- **Нет серверной части** — всё на клиенте
+- **API Token** — never saved to localStorage, entered each session
+- **Base URL, model, proxy** — saved to localStorage for convenience
+- **Resume and chat** — live only in tab memory, never leave the browser
+- **No backend** — everything is client-side
 
-## Совместимость
+## Compatibility
 
-- ✅ **iPhone Safari** — полная поддержка (рекомендуется)
-- ⚠️ **Chrome iOS** — SpeechRecognition может работать только на некоторых сайтах (ограничение Apple)
-- ✅ **Android Chrome / Firefox** — работает
-- ✅ **Desktop Chrome / Edge** — работает
+- ✅ **iPhone Safari** — full support (recommended)
+- ⚠️ **Chrome iOS** — SpeechRecognition may be limited (Apple restriction)
+- ✅ **Android Chrome / Firefox** — works
+- ✅ **Desktop Chrome / Edge** — works
 
-> 💡 Совет: для самой стабильной работы рекомендую Safari на iOS — Apple разрешает SpeechRecognition в Safari, в Chrome iOS он может быть нестабильным.
+> 💡 Tip: for the most stable experience use Safari on iOS — Apple allows SpeechRecognition in Safari, in Chrome iOS it may be unstable.
 
-## Лицензия
+## License
 
-MIT — делай что хочешь.
+MIT — do whatever you want.

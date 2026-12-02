@@ -32,6 +32,12 @@
       </div>
 
       <div class="form-group">
+        <label for="cors-proxy">CORS Proxy URL (optional)</label>
+        <input type="url" id="cors-proxy" placeholder="https://your-worker.workers.dev/?url=">
+        <p class="hint-inline">Required for hosting on github.io — needed to bypass API CORS restrictions</p>
+      </div>
+
+      <div class="form-group">
         <label for="resume-upload" class="file-label">
           <span class="file-icon">📄</span>
           <span class="file-text" id="file-name">Upload PDF resume</span>

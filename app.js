@@ -8,7 +8,7 @@ const LS_KEY = 'ic_config';
 // App state
 const state = {
   resumeText: '',
-  config: { baseUrl: '', token: '', model: '' },
+  config: { baseUrl: '', token: '', model: '', corsProxy: '' },
   chatHistory: [],
   isRecording: false,
   recognition: null,
@@ -39,6 +39,9 @@ function loadConfig() {
     if (cfg.model) {
       document.getElementById('model').value = cfg.model;
     }
+    if (cfg.corsProxy) {
+      document.getElementById('cors-proxy').value = cfg.corsProxy;
+    }
     // Token is NOT restored for security
   } catch (_) { /* ignore */ }
 }
@@ -47,6 +50,7 @@ function saveConfig() {
   const cfg = {
     baseUrl: state.config.baseUrl,
     model: state.config.model,
+    corsProxy: state.config.corsProxy,
     // token is never persisted
   };
   localStorage.setItem(LS_KEY, JSON.stringify(cfg));
@@ -56,6 +60,20 @@ function readConfigFromForm() {
   state.config.baseUrl = document.getElementById('api-base').value.trim();
   state.config.token = document.getElementById('api-token').value.trim();
   state.config.model = document.getElementById('model').value.trim() || 'hal-1.0';
+  state.config.corsProxy = document.getElementById('cors-proxy').value.trim();
+}
+
+// Apply CORS proxy if configured
+function proxyUrl(url) {
+  const proxy = state.config.corsProxy;
+  if (!proxy) return url;
+  if (proxy.includes('url=') || proxy.endsWith('?') || proxy.endsWith('&')) {
+    return proxy + encodeURIComponent(url);
+  }
+  if (proxy.endsWith('/')) {
+    return proxy + encodeURIComponent(url);
+  }
+  return proxy + '/' + encodeURIComponent(url);
 }
 
 // --- PDF (pdf.js) ---------------------------------------------------------
@@ -197,7 +215,7 @@ async function handleTranscript(text) {
 // --- LLM API (OpenAI-compatible) ------------------------------------------
 
 async function askLLM(question) {
-  const url = state.config.baseUrl.replace(/\/$/, '') + '/chat/completions';
+  const url = proxyUrl(state.config.baseUrl.replace(/\/$/, '') + '/chat/completions');
 
   const systemPrompt = buildSystemPrompt();
 
@@ -502,7 +520,7 @@ function bindEvents() {
 
 async function checkApiConnection() {
   const dot = document.getElementById('api-status');
-  const url = state.config.baseUrl.replace(/\/$/, '') + '/models';
+  const url = proxyUrl(state.config.baseUrl.replace(/\/$/, '') + '/models');
   dot.className = 'status-dot pending';
 
   try {
