@@ -80,23 +80,34 @@
     <div class="chat-area" id="chat-area">
       <div class="welcome-msg">
         <p>👋 Ready for your interview!</p>
-        <p>Tap the mic button, ask a question, tap again — get the answer.</p>
+        <p>Tap 🎤 once to start listening. When the question lands, tap ➤ ANSWER.</p>
       </div>
     </div>
 
     <div class="input-area">
+      <div class="buffer-strip">
+        <span class="buffer-dot" id="buffer-dot"></span>
+        <span class="buffer-text" id="buffer-text">Not listening</span>
+      </div>
+
       <div class="manual-input-row">
         <input type="text" id="manual-input" placeholder="Or type a question manually...">
         <button id="send-manual" class="icon-btn send-btn">➤</button>
       </div>
 
-      <div class="mic-wrapper">
-        <button id="mic-btn" class="mic-btn">
+      <div class="controls-row">
+        <button id="mic-btn" class="mic-btn toggle-btn">
           <span class="mic-icon" id="mic-icon">🎤</span>
           <span class="mic-timer" id="mic-timer">00:00</span>
         </button>
-        <p class="mic-hint" id="mic-hint">Tap to start listening</p>
+
+        <button id="answer-btn" class="answer-btn" disabled>
+          <span class="answer-icon">➤</span>
+          <span class="answer-label">ANSWER</span>
+        </button>
       </div>
+
+      <p class="mic-hint" id="mic-hint">Tap 🎤 once — it keeps listening while you talk</p>
     </div>
   </div>
 

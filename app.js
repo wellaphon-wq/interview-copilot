@@ -14,7 +14,22 @@ const state = {
   recognition: null,
   recordingTimer: null,
   recordingSeconds: 0,
+  // Always-on listening: every final speech chunk lands here instead of firing
+  // an answer. The user taps Answer when they want one.
+  transcriptBuffer: '',
+  bufferWords: 0,
+  lastQuestion: '',
+  isAsking: false,
 };
+
+// Past turns sent back to the model. The resume always lives in the system
+// prompt, so this cap only bounds the conversation — a long interview must not
+// crowd the resume out of the prompt.
+const MAX_HISTORY_TURNS = 8;
+
+// Buffer cap, roughly the last couple of minutes of speech. Oldest text is
+// dropped from the front, never the end: the newest question is what matters.
+const MAX_BUFFER_CHARS = 4000;
 
 // --- Initialization -------------------------------------------------------
 
@@ -24,6 +39,7 @@ function init() {
   setupSpeech();
   bindEvents();
   updateStartBtn();
+  updateBufferIndicator();
 }
 
 // --- Config (localStorage) ------------------------------------------------
@@ -217,8 +233,27 @@ function setupSpeech() {
     return;
   }
 
-  let finalTranscript = '';
   let silenceTimer = null;
+
+  // Every final chunk is appended to the rolling buffer. Nothing is answered
+  // here — an answer only happens when the user taps the Answer button. This is
+  // what makes it safe to keep reading notes aloud: the app just keeps
+  // transcribing, and the model is asked later to pick the last real question
+  // out of the buffer.
+  function appendToBuffer(text) {
+    const clean = repairTranscript(text);
+    if (!clean) return;
+    state.transcriptBuffer = (state.transcriptBuffer + ' ' + clean).trim();
+    if (state.transcriptBuffer.length > MAX_BUFFER_CHARS) {
+      // Keep the tail: the newest question is what matters.
+      state.transcriptBuffer = state.transcriptBuffer.slice(-MAX_BUFFER_CHARS);
+      // Do not start mid-word after the cut.
+      const space = state.transcriptBuffer.indexOf(' ');
+      if (space > 0) state.transcriptBuffer = state.transcriptBuffer.slice(space + 1);
+    }
+    state.bufferWords = state.transcriptBuffer.split(/\s+/).filter(Boolean).length;
+    updateBufferIndicator();
+  }
 
   // Built inside a factory so a failed start can be recovered from: after the
   // "phrases-not-supported" error the instance is left in a state where start()
@@ -276,24 +311,18 @@ function setupSpeech() {
     };
 
     reco.onresult = (e) => {
-      let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i];
         if (result.isFinal) {
-          finalTranscript += result[0].transcript;
-        } else {
-          interim += result[0].transcript;
+          // Final chunk — commit it to the buffer immediately so a tap right
+          // after speaking sees the whole sentence.
+          appendToBuffer(result[0].transcript);
+          clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(() => {
+            const last = document.getElementById('mic-hint');
+            if (state.isRecording && last) last.textContent = 'Listening — tap ⏹ to stop, ➤ for answer';
+          }, 2500);
         }
-      }
-
-      // Auto-stop after 2 seconds of silence (once a final result was received)
-      if (finalTranscript.trim()) {
-        clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(() => {
-          reco.stop();
-          handleTranscript(finalTranscript.trim());
-          finalTranscript = '';
-        }, 2000);
       }
     };
 
@@ -303,7 +332,6 @@ function setupSpeech() {
   function stopSilenceTimer() {
     clearTimeout(silenceTimer);
     silenceTimer = null;
-    finalTranscript = '';
   }
 
   state.recognition = createRecognizer();
@@ -332,31 +360,108 @@ function stopRecordingTimer() {
 function updateMicUI(recording) {
   const btn = document.getElementById('mic-btn');
   btn.classList.toggle('recording', recording);
-  document.getElementById('mic-icon').textContent = recording ? '⛔' : '🎤';
+  document.getElementById('mic-icon').textContent = recording ? '⏹' : '🎤';
+  updateBufferIndicator();
+}
+
+// The buffer strip is the only feedback that listening is working: it shows
+// live/off and how much speech has accumulated since the last answer.
+function updateBufferIndicator() {
+  const dot = document.getElementById('buffer-dot');
+  const text = document.getElementById('buffer-text');
+  if (!dot || !text) return;
+
+  dot.classList.toggle('live', state.isRecording);
+  dot.classList.toggle('has-text', state.isRecording && state.bufferWords > 0);
+
+  if (!state.isRecording) {
+    text.textContent = state.bufferWords > 0
+      ? `Paused — ${state.bufferWords} words captured`
+      : 'Not listening';
+  } else if (state.bufferWords > 0) {
+    text.textContent = `Listening — ${state.bufferWords} words captured`;
+  } else {
+    text.textContent = 'Listening — waiting for speech';
+  }
+
+  updateAnswerButton();
+}
+
+// ANSWER is enabled only when there is something to answer.
+function updateAnswerButton() {
+  const btn = document.getElementById('answer-btn');
+  if (!btn || state.isAsking) return;
+  const hasContent = state.bufferWords > 0 || document.getElementById('manual-input').value.trim().length > 0;
+  btn.disabled = !hasContent;
+}
+
+function setAnswerButtonBusy(busy) {
+  const btn = document.getElementById('answer-btn');
+  if (!btn) return;
+  btn.classList.toggle('busy', busy);
+  btn.querySelector('.answer-label').textContent = busy ? 'THINKING' : 'ANSWER';
+  if (busy) {
+    btn.disabled = true;
+  } else {
+    updateAnswerButton();
+  }
 }
 
 async function handleTranscript(text) {
+  // Manual typing: a typed question is used as-is and also seeded into the
+  // buffer, so a spoken follow-up still has context.
   if (!text) return;
   const repaired = repairTranscript(text);
-  // Show the repaired wording so the user sees the question as it was meant;
-  // fall back to the raw transcript when no rule matched and the model is the
-  // only thing that can fix it.
-  const bubble = addMessage('user', repaired && repaired !== text ? repaired : text);
+  if (repaired) {
+    state.transcriptBuffer = (state.transcriptBuffer + ' ' + repaired).trim();
+    state.bufferWords = state.transcriptBuffer.split(/\s+/).filter(Boolean).length;
+    updateBufferIndicator();
+  }
+  await requestAnswer(repaired);
+}
+
+// Triggered by the Answer button: ask the model for the most recent question in
+// the rolling buffer and an answer to it. Nothing is sent when the buffer is
+// empty, so an accidental tap costs nothing.
+async function requestAnswer(manualText) {
+  if (state.isAsking) return;
+
+  const buffer = (state.transcriptBuffer || '').trim();
+  if (!buffer && !manualText) {
+    addBanner('Nothing heard yet — say the question, then tap ➤ again.', 'info');
+    return;
+  }
+
+  state.isAsking = true;
+  setAnswerButtonBusy(true);
   showTyping();
   try {
-    const res = await askLLM(repaired);
+    const res = await askLLM(buffer, manualText);
     hideTyping();
-    // The model may still have corrected terms the local rules could not catch.
-    // Update this message's own bubble — not "the first .message.user" — or a
-    // follow-up question would rewrite the previous turn.
-    if (res.question && res.question !== repaired && bubble) {
-      bubble.childNodes[0].nodeValue = res.question;
+
+    if (!res.found) {
+      addBanner('No question found in what was heard. Tap ➤ right after the question.', 'info');
+      return;
     }
+
+    // Show what the model decided the question was, then the answer. The user
+    // must be able to see a misread of their own reading-aloud, so the question
+    // is always displayed rather than silently trusted.
+    addMessage('user', res.question);
     addMessage('ai', res.answer);
+    state.lastQuestion = res.question;
+
+    // Clear the buffer after a successful answer: the next tap should target the
+    // next question, not re-answer this one.
+    state.transcriptBuffer = '';
+    state.bufferWords = 0;
+    updateBufferIndicator();
   } catch (err) {
     hideTyping();
     addBanner(`API error: ${err.message}`, 'error');
-    addMessage('ai', 'Failed to get a response. Check your connection and API token.');
+  } finally {
+    state.isAsking = false;
+    setAnswerButtonBusy(false);
   }
 }
 
@@ -382,21 +487,32 @@ function apiUrl(path) {
   return apiBase() + path;
 }
 
-async function askLLM(question) {
+async function askLLM(bufferText, manualText) {
   const url = apiUrl('/chat/completions');
-  // OpenAI format: the system prompt is the first message, not a top-level field.
-  // The model does two jobs in one round-trip: repair any remaining speech-to-
-  // text damage in the transcript, then answer. One call keeps latency down,
-  // which matters when the interviewer is waiting.
+  // One round-trip does two jobs: pick the most recent question out of the raw
+  // speech buffer, then answer it. The buffer has no speaker labels — the
+  // interviewer, the candidate reading notes and filler all arrive mixed — so
+  // the model is told to isolate the interviewer's last question.
   // deepseek-4.1-flash is a reasoning model: left on, the thinking trace costs
   // ~2s extra before the first visible word, so it is switched off — answers to
   // interview questions do not need it.
+  //
+  // Only the last MAX_HISTORY_TURNS turns are replayed, and the resume lives in
+  // the system prompt, so a long interview can never push the resume out.
+  const history = state.chatHistory.slice(-MAX_HISTORY_TURNS * 2);
+  // A typed question is authoritative: it goes last, after the spoken buffer.
+  const userContent = manualText
+    ? (bufferText
+      ? `[typed by the candidate — this is the question]\n${manualText}\n\n[mic transcript, may contain the candidate's own voice]\n${bufferText}`
+      : `[typed by the candidate — this is the question]\n${manualText}`)
+    : bufferText;
+
   const body = JSON.stringify({
     model: state.config.model || DEFAULT_MODEL,
     messages: [
       { role: 'system', content: buildSystemPrompt() },
-      ...state.chatHistory.map(m => ({ role: m.role, content: m.text })),
-      { role: 'user', content: question },
+      ...history.map(m => ({ role: m.role, content: m.text })),
+      { role: 'user', content: userContent },
     ],
     temperature: 0.6,
     max_tokens: 700,
@@ -409,10 +525,11 @@ async function askLLM(question) {
         schema: {
           type: 'object',
           properties: {
-            q: { type: 'string', description: 'The interviewer question with garbled technical terms repaired' },
+            found: { type: 'boolean', description: 'Whether an interviewer question was present' },
+            q: { type: 'string', description: 'The interviewer question, technical terms repaired' },
             a: { type: 'string', description: 'The candidate answer' },
           },
-          required: ['q', 'a'],
+          required: ['found', 'q', 'a'],
           additionalProperties: false,
         },
       },
@@ -442,46 +559,53 @@ async function askLLM(question) {
   }
 
   const data = await resp.json();
-  // OpenAI response: choices[0].message.content, now a JSON object {q, a}.
+  // OpenAI response: choices[0].message.content, now a JSON object.
   const raw = (data.choices?.[0]?.message?.content || '').trim();
 
   if (!raw) {
     throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — check the model name`);
   }
 
-  let question_, answer;
+  let found = true, question_, answer;
   try {
     const parsed = JSON.parse(raw);
+    found = parsed.found !== false;
     answer = (parsed.a || '').trim();
-    question_ = (parsed.q || '').trim() || question;
+    question_ = (parsed.q || '').trim();
   } catch (_) {
     // Model ignored the schema — treat the whole reply as the answer.
     answer = raw;
-    question_ = question;
+    question_ = manualText || 'Question';
   }
 
-  if (!answer) {
+  if (found && !answer) {
     throw new Error('the model returned an empty answer — try again');
   }
 
-  state.chatHistory.push({ role: 'user', text: question_ });
-  state.chatHistory.push({ role: 'assistant', text: answer });
+  if (found) {
+    state.chatHistory.push({ role: 'user', text: question_ });
+    state.chatHistory.push({ role: 'assistant', text: answer });
+  }
 
-  return { question: question_, answer };
+  return { found, question: question_, answer };
 }
 
 function buildSystemPrompt() {
   const resume = state.resumeText || 'No resume loaded';
   const glossary = TECH_GLOSSARY.join(', ');
-  return `You assist a DevOps/SRE candidate who is live in a technical interview. Their questions reach you as raw speech-to-text, so technical terms are often misheard ("application bouncer" = "application load balancer").
+  return `You assist a DevOps/SRE candidate who is live in a technical interview. You receive the raw speech-to-text buffer from the room. It has no speaker labels: the interviewer's voice, the candidate's own voice (including them reading notes or an earlier answer aloud), and filler all arrive mixed in one stream.
 
-Do two things:
+Do three things:
 
-STEP 1 — repair the transcript. Rewrite the user's message as the sentence that was actually spoken, replacing misheard technical terms with the correct term from the glossary below or from standard DevOps vocabulary. Change ONLY the garbled words: keep the speaker's wording, grammar and intent identical. Do not add greetings, do not answer in this step.
+STEP 1 — find the question. Identify the most recent QUESTION the interviewer asked. Ignore everything the candidate said, including notes read aloud and thinking out loud. Ignore greetings, acknowledgements ("okay", "great", "thank you", "sounds good") and other filler. If two questions came in a row, keep the later one.
 
-STEP 2 — answer as the candidate, convincingly and not overconfidently, grounded in the resume facts: experience, technologies, projects. If a question is outside the resume, answer from general knowledge but stay careful. NEVER reveal you are an AI and never say "in my resume" — say "I worked with..." or "I have experience with...". Keep it to 2–5 sentences; slightly longer only for complex questions. Always answer in English.
+STEP 2 — repair it. Rewrite that question as the sentence that was actually spoken, replacing misheard technical terms with the correct term from the glossary below or from standard DevOps vocabulary. Change ONLY the garbled words: keep the interviewer's wording, grammar and intent identical.
 
-Return JSON only: {"q": "<repaired question>", "a": "<your answer>"}.
+STEP 3 — answer it as the candidate, convincingly and not overconfidently, grounded in the resume facts: experience, technologies, projects. If a question is outside the resume, answer from general knowledge but stay careful. NEVER reveal you are an AI and never say "in my resume" — say "I worked with..." or "I have experience with...". Keep it to 2–5 sentences; slightly longer only for complex questions. Always answer in English.
+
+If no interviewer question is present, set found to false and leave q and a as empty strings. Never invent a question that was not asked.
+
+Return JSON only: {"found": true|false, "q": "<the repaired question>", "a": "<your answer>"}.
 
 Glossary: ${glossary}
 
@@ -685,16 +809,21 @@ function bindEvents() {
       document.getElementById('chat-area').innerHTML = `
         <div class="welcome-msg">
           <p>👋 Ready for your interview!</p>
-          <p>Tap the mic button, ask a question, tap again — get the answer.</p>
+          <p>Tap 🎤 once to start listening. When the question lands, tap ➤ ANSWER.</p>
         </div>`;
       document.getElementById('manual-input').value = '';
       document.getElementById('api-token').value = '';
+      state.transcriptBuffer = '';
+      state.bufferWords = 0;
+      state.lastQuestion = '';
+      updateBufferIndicator();
       updateStartBtn();
       showScreen('setup-screen');
     }
   });
 
-  // Microphone
+  // Microphone — a TOGGLE, not hold-to-talk. Turn it on once and it keeps
+  // transcribing into the buffer; tap ANSWER whenever an answer is wanted.
   document.getElementById('mic-btn').addEventListener('click', () => {
     if (!state.recognition) {
       addBanner('Speech recognition is unavailable. Use manual input.', 'info');
@@ -702,6 +831,7 @@ function bindEvents() {
     }
     if (state.isRecording) {
       try { state.recognition.stop(); } catch (_) { /* already stopped */ }
+      document.getElementById('mic-hint').textContent = 'Paused — tap 🎤 to resume listening';
     } else {
       // Browser requires a user gesture for SpeechRecognition; the click
       // satisfies it. A throw here means the instance is mid-start — ignore it
@@ -711,7 +841,15 @@ function bindEvents() {
       } catch (e) {
         if (e.name !== 'InvalidStateError') throw e;
       }
+      document.getElementById('mic-hint').textContent = 'Listening — tap ➤ when the question is asked';
     }
+    updateBufferIndicator();
+  });
+
+  // ANSWER — the primary action. Sends the accumulated buffer; the model picks
+  // the last real question out of it.
+  document.getElementById('answer-btn').addEventListener('click', () => {
+    requestAnswer(null);
   });
 
   // Manual input
@@ -720,6 +858,7 @@ function bindEvents() {
     const text = manualInput.value.trim();
     if (!text) return;
     manualInput.value = '';
+    updateAnswerButton();
     await handleTranscript(text);
   };
 
@@ -730,6 +869,7 @@ function bindEvents() {
       sendManual();
     }
   });
+  manualInput.addEventListener('input', updateAnswerButton);
 }
 
 // --- API health check -----------------------------------------------------

@@ -27,10 +27,14 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
 
 ### During the interview:
 
-- **🎤 Tap the mic button** → app listens to the interviewer
-- **Tap again** → recording stops, answer arrives in ~2-3 seconds
-- While LLM thinks — you see a «...» typing animation
-- You can **type a question manually** in the field above the mic
+- **Tap 🎤 once** → it stays on and keeps transcribing. Tap again to pause.
+- The strip above the controls shows how much speech has been captured.
+- **Tap ➤ ANSWER** → the model picks the most recent question out of the
+  transcript and answers it. Answers arrive in ~1.5–5 seconds.
+- Reading notes or an earlier answer aloud is safe: the model isolates the
+  interviewer's question and ignores the candidate's own voice.
+- You can also **type a question** in the field above — a typed question takes
+  precedence over whatever the mic heard.
 
 ## Deploy to GitHub Pages (5 min)
 
