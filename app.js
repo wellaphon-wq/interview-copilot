@@ -381,6 +381,14 @@ const STT_REPAIRS = [
   [/\bin gress\b/gi, 'Ingress', true],
   [/\bconfig map\b/gi, 'ConfigMap', true],
   [/\bcloud watch\b/gi, 'CloudWatch', true],
+
+  // "Docker" comes back as a person's name surprisingly often: Dr. Wright,
+  // Dr. File, Dr. Ocker. These need no context gate: this app only ever runs an
+  // infrastructure interview, so "Dr. Wright" is never a real person here.
+  // The bare word "doctor" stays gated above — that one is common English.
+  [/\bdr\.?\s?wright\b|\bdr\.?\s?right\b|\bdru?\s?wright\b/gi, 'Docker', false],
+  [/\bdr\.?\s?file\b|\bdoctor\s?file\b|\bdocker\s?file\b/gi, 'Dockerfile', false],
+  [/\bdr\.?\s?ocker\b|\bdoc\s?ker\b/gi, 'Docker', false],
 ];
 
 // A term that was already repaired once stays repaired — speech recognition
@@ -731,8 +739,12 @@ async function requestAnswer() {
     const res = await askLLM(buffer);
     hideTyping();
 
-    if (!res.found) {
-      addBanner('Nothing in what was heard asks a question — tap ➤ right after the interviewer speaks.', 'info');
+    // The button rule: a tap means the candidate heard something worth
+    // answering, so an empty result is treated as a failure to be retried
+    // rather than a verdict of "no question". Only a truly empty reply leaves
+    // the buffer intact for another try.
+    if (!res.found || !res.answer) {
+      addBanner('Could not pin down the question — tap ➤ again, or wait for the next one.', 'info');
       return;
     }
 
@@ -906,9 +918,25 @@ CONFIDENCE
 - high: an explicit question or request, wording clear
 - medium: a fragment or heavily garbled, but the intent is clear
 - low: no clean question, so you infer from the last thing said that could be one
-- none: nothing asks for information - only greetings, acknowledgements, or the candidate's own statements
+- none: reserved for when there is literally nothing to work with
 
-A single interrogative word is a follow-up: confidence low, never none. Use none only when there is no interrogative word and the buffer is clearly the candidate talking. When confidence is none, return empty q and a.
+THE BUTTON RULE
+The candidate only receives this transcript because they chose to ask for help.
+They are sitting in the interview and can hear the room; you cannot. So treat
+their tap as evidence: assume a question WAS asked, and answer the most likely
+one. Never reply that no question was found unless the text is pure noise with
+no words at all.
+When the wording is badly garbled, do not preserve the garbling - infer what a
+DevOps interviewer would actually have asked from the topic words present, then
+answer that.
+
+DOMAIN PRIOR
+This is always a software infrastructure interview, never medicine, law, finance
+or any other field. When a word could be either, pick the engineering reading:
+- "Dr. Wright", "Dr. File", "Dr. Ocker", "doctor" -> Docker / Dockerfile
+- "cash" -> cache, "cloud" -> cloud platform, "cluster" -> Kubernetes cluster
+- "oracle" -> the database, "cash" never means money, "doctor" never means a physician
+Guess the tool the speaker most plausibly said and move on.
 
 REPAIR
 Rewrite the chosen utterance as the sentence that was actually spoken. Fix misheard technical terms using the glossary below or standard DevOps vocabulary. Change only the garbled words.
