@@ -72,14 +72,13 @@
     <header class="interview-header">
       <div class="header-status">
         <span class="status-dot" id="api-status"></span>
-        <span class="status-label">API</span>
       </div>
       <div class="header-title">Interview Copilot</div>
       <button id="reset-btn" class="icon-btn" title="New interview">↺</button>
     </header>
 
-    <!-- Live transcript: what the mic is hearing right now. Sits in the top
-         third so it is readable at a glance without scrolling the chat. -->
+    <!-- Question panel: what the mic is hearing. Fixed height so it never
+         changes size as speech arrives, and it scrolls internally. -->
     <section class="live-panel" id="live-panel">
       <div class="live-head">
         <span class="live-label" id="live-label">LIVE</span>
@@ -90,6 +89,8 @@
       </div>
     </section>
 
+    <!-- Answer panel: fixed region, scrolls on its own. Newest answer is
+         scrolled into view, so arriving content never covers it. -->
     <div class="chat-area" id="chat-area">
       <div class="welcome-msg">
         <p>👋 Ready for your interview!</p>
@@ -101,10 +102,6 @@
       <div class="buffer-strip">
         <span class="buffer-dot" id="buffer-dot"></span>
         <span class="buffer-text" id="buffer-text">Not listening</span>
-      </div>
-      <div class="manual-input-row">
-        <input type="text" id="manual-input" placeholder="Or type a question manually...">
-        <button id="send-manual" class="icon-btn send-btn">➤</button>
       </div>
 
       <div class="controls-row">

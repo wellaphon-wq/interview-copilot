@@ -590,9 +590,7 @@ function updateAnswerButton() {
   const interimWords = state.interimText
     ? state.interimText.split(/\s+/).filter(Boolean).length
     : 0;
-  const hasContent = state.bufferWords > 0 || interimWords > 0 ||
-    document.getElementById('manual-input').value.trim().length > 0;
-  btn.disabled = !hasContent;
+  btn.disabled = !(state.bufferWords > 0 || interimWords > 0);
 }
 
 function setAnswerButtonBusy(busy) {
@@ -607,23 +605,10 @@ function setAnswerButtonBusy(busy) {
   }
 }
 
-async function handleTranscript(text) {
-  // Manual typing: a typed question is used as-is and also seeded into the
-  // buffer, so a spoken follow-up still has context.
-  if (!text) return;
-  const repaired = repairTranscript(text);
-  if (repaired) {
-    state.transcriptBuffer = (state.transcriptBuffer + ' ' + repaired).trim();
-    state.bufferWords = state.transcriptBuffer.split(/\s+/).filter(Boolean).length;
-    updateBufferIndicator();
-  }
-  await requestAnswer(repaired);
-}
-
 // Triggered by the Answer button: ask the model for the most recent question in
 // the rolling buffer and an answer to it. Nothing is sent when the buffer is
 // empty, so an accidental tap costs nothing.
-async function requestAnswer(manualText) {
+async function requestAnswer() {
   if (state.isAsking) return;
 
   // Fold in the words the recognizer has not committed yet. If the user taps
@@ -632,7 +617,7 @@ async function requestAnswer(manualText) {
   let buffer = (state.transcriptBuffer || '').trim();
   if (interim) buffer = (buffer + ' ' + interim).trim();
 
-  if (!buffer && !manualText) {
+  if (!buffer) {
     addBanner('Nothing heard yet — say the question, then tap ➤ again.', 'info');
     return;
   }
@@ -641,7 +626,7 @@ async function requestAnswer(manualText) {
   setAnswerButtonBusy(true);
   showTyping();
   try {
-    const res = await askLLM(buffer, manualText);
+    const res = await askLLM(buffer);
     hideTyping();
 
     if (!res.found) {
@@ -694,7 +679,7 @@ function apiUrl(path) {
   return apiBase() + path;
 }
 
-async function askLLM(bufferText, manualText) {
+async function askLLM(bufferText) {
   const url = apiUrl('/chat/completions');
   // One round-trip does two jobs: pick the most recent question out of the raw
   // speech buffer, then answer it. The buffer has no speaker labels — the
@@ -707,12 +692,7 @@ async function askLLM(bufferText, manualText) {
   // Only the last MAX_HISTORY_TURNS turns are replayed, and the resume lives in
   // the system prompt, so a long interview can never push the resume out.
   const history = state.chatHistory.slice(-MAX_HISTORY_TURNS * 2);
-  // A typed question is authoritative: it goes last, after the spoken buffer.
-  const userContent = manualText
-    ? (bufferText
-      ? `[typed by the candidate — this is the question]\n${manualText}\n\n[mic transcript, may contain the candidate's own voice]\n${bufferText}`
-      : `[typed by the candidate — this is the question]\n${manualText}`)
-    : bufferText;
+  const userContent = bufferText;
 
   const body = JSON.stringify({
     model: state.config.model || DEFAULT_MODEL,
@@ -782,7 +762,7 @@ async function askLLM(bufferText, manualText) {
   } catch (_) {
     // Model ignored the schema — treat the whole reply as the answer.
     answer = raw;
-    question_ = manualText || 'Question';
+    question_ = 'Question';
   }
 
   if (found && !answer) {
@@ -1021,7 +1001,6 @@ function bindEvents() {
           <p>👋 Ready for your interview!</p>
           <p>Tap 🎤 once to start listening. When the question lands, tap ➤ ANSWER.</p>
         </div>`;
-      document.getElementById('manual-input').value = '';
       document.getElementById('api-token').value = '';
       // Starting a new interview also forgets the saved token, so a shared
       // device does not carry the previous session forward.
@@ -1065,27 +1044,8 @@ function bindEvents() {
   // ANSWER — the primary action. Sends the accumulated buffer; the model picks
   // the last real question out of it.
   document.getElementById('answer-btn').addEventListener('click', () => {
-    requestAnswer(null);
+    requestAnswer();
   });
-
-  // Manual input
-  const manualInput = document.getElementById('manual-input');
-  const sendManual = async () => {
-    const text = manualInput.value.trim();
-    if (!text) return;
-    manualInput.value = '';
-    updateAnswerButton();
-    await handleTranscript(text);
-  };
-
-  document.getElementById('send-manual').addEventListener('click', sendManual);
-  manualInput.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      sendManual();
-    }
-  });
-  manualInput.addEventListener('input', updateAnswerButton);
 }
 
 // --- API health check -----------------------------------------------------
