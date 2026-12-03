@@ -18,17 +18,17 @@
 
       <div class="form-group">
         <label for="api-base">API Base URL</label>
-        <input type="text" inputmode="url" id="api-base" value="https://api.radium.cloud/v1" placeholder="https://api.radium.cloud/v1" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <input type="text" inputmode="url" id="api-base" value="https://gw.lunaroute.com/v1" placeholder="https://gw.lunaroute.com/v1" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">
         <label for="api-token">API Token</label>
-        <input type="password" id="api-token" placeholder="Enter your Radium Cloud token" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <input type="password" id="api-token" placeholder="Enter your Lunaroute token" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">
         <label for="model">Model</label>
-        <input type="text" id="model" value="hal-2.0" placeholder="hal-2.0 (also: hal-1.0, clarke-1.0, tycho-1.0)" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <input type="text" id="model" value="deepseek-4.1-flash" placeholder="deepseek-4.1-flash (also: clef-flash)" autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
 
       <div class="form-group">
@@ -92,7 +92,7 @@
 
       <div class="mic-wrapper">
         <button id="mic-btn" class="mic-btn">
-          <span class="mic-icon">🎤</span>
+          <span class="mic-icon" id="mic-icon">🎤</span>
           <span class="mic-timer" id="mic-timer">00:00</span>
         </button>
         <p class="mic-hint" id="mic-hint">Tap to start listening</p>

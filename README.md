@@ -6,7 +6,7 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
 
 1. **Reads PDF resumes** — extracts text via pdf.js directly in the browser
 2. **Listens to interviewer questions** — via Web Speech API (English)
-3. **Answers like a candidate** — via LLM (Radium Cloud, Anthropic Messages format)
+3. **Answers like a candidate** — via LLM (Lunaroute gateway, OpenAI-compatible chat completions)
 
 ## Screenshots
 
@@ -18,9 +18,9 @@ AI wingman for tech interviews. Runs entirely in the browser on iPhone (Chrome /
 
 1. Open the page in Chrome or Safari
 2. Enter:
-   - **API Base URL** — `https://api.radium.cloud/v1`
-   - **API Token** — your Radium Cloud token
-   - **Model** — `hal-2.0` (hal-1.0/clarke-1.0 currently return empty text upstream)
+   - **API Base URL** — `https://gw.lunaroute.com/v1`
+   - **API Token** — your Lunaroute token
+   - **Model** — `deepseek-4.1-flash` (also available: `clef-flash`)
 3. Upload a PDF resume
 4. Tap **Review** to edit / redact personal info
 5. Tap **Continue to Interview**
@@ -51,7 +51,7 @@ https://YOUR_USERNAME.github.io/REPO_NAME/
 |-----------|--------------|
 | PDF parsing | pdf.js (CDN) |
 | Speech recognition | Web Speech API (SpeechRecognition) |
-| LLM API | Anthropic Messages format (`/v1/messages`, Bearer auth) via Radium Cloud |
+| LLM API | OpenAI-compatible chat completions (`/v1/chat/completions`, Bearer auth) via Lunaroute |
 | Styles | vanilla CSS, mobile-first |
 | Deploy | GitHub Pages (static) |
 
@@ -77,11 +77,13 @@ MIT — do whatever you want.
 
 ## Mobile / VPN connectivity (CORS proxy)
 
-If the phone shows "Could not connect to API" even though the internet works,
-api.radium.cloud is likely blocked on that network. The app automatically falls
-back to a Cloudflare Worker proxy (`cors-proxy-worker.js`) and switches the
-API Base URL to `https://cold-fog-2fd4.wellaphon.workers.dev/v1`.
+The Lunaroute gateway sends `access-control-allow-origin: *` and allows all
+methods/headers on preflight, so the browser can call it directly — no proxy
+needed. `cors-proxy-worker.js` is kept only as an optional escape hatch if a
+network ever blocks the gateway.
 
-To redeploy the worker: dash.cloudflare.com → Workers → Create → paste
-`cors-proxy-worker.js` → Deploy. The worker supports both path-style
-(`/v1/models`) and `?url=` request forms.
+To use it: dash.cloudflare.com → Workers → Create → paste
+`cors-proxy-worker.js` → Deploy, then set the API Base URL to
+`https://<worker>.workers.dev/v1`. The worker forwards to
+`gw.lunaroute.com` and supports both path-style (`/v1/models`) and `?url=`
+request forms.

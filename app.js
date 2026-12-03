@@ -28,19 +28,22 @@ function init() {
 
 // --- Config (localStorage) ------------------------------------------------
 
-// Radium's real model ids (verified via GET /v1/models):
-// hal-1.0, clarke-1.0, hal-2.0, hal-2.0-preview, tycho-1.0.
-// NOTE: hal-1.0 and clarke-1.0 currently return EMPTY text from the API —
-// use hal-2.0 until upstream is fixed.
-const DEFAULT_MODEL = 'hal-2.0';
-const STALE_MODELS = ['hal-1.0', 'claude-sonnet-4-5']; // old defaults to discard
+// Lunaroute gateway, OpenAI-compatible /chat/completions.
+// deepseek-4.1-flash: 1M context, up to 256k output.
+const DEFAULT_MODEL = 'deepseek-4.1-flash';
+// Old defaults from earlier deploys — ignored so the new default shows through.
+const STALE_MODELS = [
+  'hal-1.0', 'hal-2.0', 'hal-2.0-preview', 'clarke-1.0', 'tycho-1.0',
+  'claude-sonnet-4-5',
+];
 
 function loadConfig() {
   const raw = localStorage.getItem(LS_KEY);
   if (!raw) return;
   try {
     const cfg = JSON.parse(raw);
-    if (cfg.baseUrl) {
+    // Ignore a base URL left over from the old Radium setup.
+    if (cfg.baseUrl && !/radium\.cloud|workers\.dev/i.test(cfg.baseUrl)) {
       document.getElementById('api-base').value = cfg.baseUrl;
     }
     if (cfg.model && !STALE_MODELS.includes(cfg.model)) {
@@ -202,84 +205,44 @@ async function handleTranscript(text) {
   }
 }
 
-// --- LLM API (Anthropic Messages format) ----------------------------------
+// --- LLM API (OpenAI-compatible chat completions) -------------------------
 
-const DEFAULT_API_BASE = 'https://api.radium.cloud/v1';
-const PROXY_WORKER = 'https://cold-fog-2fd4.wellaphon.workers.dev/';
+const DEFAULT_API_BASE = 'https://gw.lunaroute.com/v1';
 
-// Normalize the base URL: accept "api.radium.cloud/v1" without scheme too.
+// Normalize the base URL: accept "gw.lunaroute.com/v1" without scheme too.
 function apiBase() {
   let base = (state.config.baseUrl || DEFAULT_API_BASE).trim().replace(/\/+$/, '');
   if (base && !/^https?:\/\//i.test(base)) base = 'https://' + base;
   return base;
 }
 
-// Auth + protocol headers for the Radium API.
-// Note: Radium uses "Authorization: Bearer <token>" (not x-api-key like
-// api.anthropic.com) but speaks the Anthropic Messages format on /v1/messages.
 function apiHeaders() {
   return {
     'Content-Type': 'application/json',
     'Authorization': `Bearer ${state.config.token}`,
-    'anthropic-version': '2023-06-01',
   };
 }
 
-// If the base URL is a workers.dev proxy, requests go through it.
-// New-style worker supports path passthrough (/v1/models); for the old
-// deployed one (expects ?url=) fetchViaProxy handles the fallback.
 function apiUrl(path) {
   return apiBase() + path;
 }
 
-// Proxy fallback. The currently deployed cold-fog-2fd4 worker only supports
-// the ?url=<full-target-url> form (path-style returns its own 400 page), so
-// try ?url= FIRST, then path-style as a forward-compat fallback for a newer
-// worker. Only retry on 400 when the body is the worker's plain-text
-// "Missing ?url=" page — never on an API 400 (that would mask real errors).
-const PROXY_TARGET = DEFAULT_API_BASE; // https://api.radium.cloud/v1
-
-function looksLikeWorkerUsagePage(resp) {
-  return resp.clone().text()
-    .then(t => /missing \?url=/i.test(t))
-    .catch(() => false);
-}
-
-async function fetchViaProxy(path, init) {
-  const fullTarget = PROXY_TARGET + path; // e.g. .../v1/messages
-  const attempts = [
-    PROXY_WORKER + '?url=' + encodeURIComponent(fullTarget), // deployed worker style
-    PROXY_WORKER.replace(/\/+$/, '') + '/v1' + path,         // path-style worker
-  ];
-  let lastErr;
-  for (const u of attempts) {
-    try {
-      const resp = await fetch(u, init);
-      if (resp.status === 400 && await looksLikeWorkerUsagePage(resp)) {
-        lastErr = new Error('proxy rejected ' + u);
-        continue; // this worker form not supported — try the next one
-      }
-      return resp; // real API response (ok or error) — pass it through
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr;
-}
-
 async function askLLM(question) {
-  const isProxy = /\.workers\.dev/i.test(apiBase());
-  const url = apiUrl('/messages');
-  // Anthropic Messages format: system is a top-level param, not a message.
+  const url = apiUrl('/chat/completions');
+  // OpenAI format: the system prompt is the first message, not a top-level field.
+  // deepseek-4.1-flash is a reasoning model: left on, the thinking trace costs
+  // ~2s extra before the first visible word, so it is switched off — answers to
+  // interview questions do not need it.
   const body = JSON.stringify({
     model: state.config.model || DEFAULT_MODEL,
-    system: buildSystemPrompt(),
     messages: [
+      { role: 'system', content: buildSystemPrompt() },
       ...state.chatHistory.map(m => ({ role: m.role, content: m.text })),
       { role: 'user', content: question },
     ],
     temperature: 0.6,
     max_tokens: 512,
+    reasoning_effort: 'none',
   });
 
   const controller = new AbortController();
@@ -287,27 +250,12 @@ async function askLLM(question) {
 
   let resp;
   try {
-    const doFetch = () => fetch(url, {
+    resp = await fetch(url, {
       method: 'POST',
       headers: apiHeaders(),
       body,
       signal: controller.signal,
     });
-
-    resp = await doFetch();
-
-    // If the direct call was answered by an old ?url=-only worker (its 400
-    // usage page), retry through the proxy using the ?url= form.
-    if (resp.status === 400 && !isProxy && await looksLikeWorkerUsagePage(resp)) {
-      resp = await fetchViaProxy('/messages', {
-        method: 'POST',
-        headers: apiHeaders(),
-        body,
-      });
-      state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
-      document.getElementById('api-base').value = state.config.baseUrl;
-      saveConfig();
-    }
   } finally {
     clearTimeout(timeout);
   }
@@ -320,13 +268,11 @@ async function askLLM(question) {
   }
 
   const data = await resp.json();
-  // Anthropic response: content is an array of blocks [{type:'text', text:'...'}]
-  const answer = Array.isArray(data.content)
-    ? data.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
-    : (typeof data.content === 'string' ? data.content.trim() : '');
+  // OpenAI response: choices[0].message.content
+  const answer = (data.choices?.[0]?.message?.content || '').trim();
 
   if (!answer) {
-    throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — pick another model (e.g. hal-2.0)`);
+    throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — check the model name`);
   }
 
   state.chatHistory.push({ role: 'user', text: question });
@@ -599,40 +545,23 @@ async function checkApiConnection() {
       .finally(() => clearTimeout(timer));
   };
 
-  // Health check via the Anthropic Messages endpoint with a small ping.
-  // max_tokens must be big enough for real output: Radium's reasoning models
-  // spend the whole budget on hidden thinking below ~16 tokens and return "".
+  // Health check via /chat/completions with a small ping. max_tokens stays
+  // comfortably above the thinking budget: with reasoning enabled a 16-token
+  // cap is consumed entirely by the trace and `content` comes back null.
   const pingBody = JSON.stringify({
     model: state.config.model || DEFAULT_MODEL,
-    max_tokens: 16,
+    max_tokens: 64,
+    reasoning_effort: 'none',
     messages: [{ role: 'user', content: 'ping' }],
   });
   const pingInit = { method: 'POST', headers: apiHeaders(), body: pingBody };
 
   try {
-    // If user configured the proxy directly, use it (both URL forms supported)
-    if (/\.workers\.dev/i.test(apiBase())) {
-      const resp = await fetchViaProxy('/messages', pingInit);
-      finishStatus(resp, dot);
-      return;
-    }
-
-    // Otherwise try direct first
-    const resp = await timedFetch(apiUrl('/messages'), pingInit, 8000);
+    const resp = await timedFetch(apiUrl('/chat/completions'), pingInit, 8000);
     finishStatus(resp, dot);
   } catch (err) {
     dot.className = 'status-dot';
-    // Direct connection failed (blocked by VPN/network or CORS) — retry via worker
-    addBanner('Direct API unreachable, retrying via proxy…', 'info');
-    try {
-      const resp = await fetchViaProxy('/messages', pingInit);
-      state.config.baseUrl = PROXY_WORKER.replace(/\/+$/, '') + '/v1';
-      document.getElementById('api-base').value = state.config.baseUrl;
-      saveConfig();
-      finishStatus(resp, dot);
-    } catch (_) {
-      addBanner('Could not connect to API. Make sure VPN/internet is working.', 'error');
-    }
+    addBanner('Could not reach the API — check the Base URL, network and token.', 'error');
   }
 }
 

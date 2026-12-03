@@ -1,11 +1,11 @@
-/* Cloudflare Worker: passthrough proxy for the Radium API.
+/* Cloudflare Worker: passthrough proxy for the Lunaroute API.
  * Usage:  https://<worker>.workers.dev/<path>?...   (e.g. /v1/models)
- *         https://<worker>.workers.dev/?url=https://api.radium.cloud/v1/models
- * Forwards method, headers (incl. Authorization) and body to api.radium.cloud
+ *         https://<worker>.workers.dev/?url=https://gw.lunaroute.com/v1/models
+ * Forwards method, headers (incl. Authorization) and body to gw.lunaroute.com
  * and adds permissive CORS headers so any origin can call it.
  */
 
-const UPSTREAM = 'https://api.radium.cloud';
+const UPSTREAM = 'https://gw.lunaroute.com';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -26,11 +26,11 @@ export default {
     if (reqUrl.searchParams.get('url')) {
       target = reqUrl.searchParams.get('url');
     } else if (reqUrl.pathname && reqUrl.pathname !== '/') {
-      // Path-style: worker.dev/v1/models -> api.radium.cloud/v1/models
+      // Path-style: worker.dev/v1/models -> gw.lunaroute.com/v1/models
       target = UPSTREAM + reqUrl.pathname + reqUrl.search;
     } else {
       return new Response(
-        'Radium CORS proxy. Call /v1/models or /v1/chat/completions, or use ?url=<full-url>',
+        'Lunaroute CORS proxy. Call /v1/models or /v1/chat/completions, or use ?url=<full-url>',
         { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain' } }
       );
     }
