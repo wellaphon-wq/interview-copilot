@@ -432,6 +432,78 @@ html, body {
   font-size: 18px;
 }
 
+/* ===== Live transcript panel (top third) ===== */
+.live-panel {
+  margin: 10px 12px 0;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1.5px solid var(--border);
+  border-left: 3px solid var(--success);
+  border-radius: 10px;
+  /* Bounded height so it never pushes the chat out of the way; the panel
+     scrolls internally instead. */
+  max-height: 22vh;
+  min-height: 68px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.3s, opacity 0.3s;
+}
+
+.live-panel.off {
+  border-left-color: var(--border);
+  opacity: 0.72;
+}
+
+.live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 1px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.live-label {
+  color: var(--success);
+}
+
+.live-panel.off .live-label {
+  color: var(--text-dim);
+}
+
+.live-meta {
+  color: var(--text-dim);
+  font-weight: 500;
+  letter-spacing: 0.3px;
+  text-transform: none;
+}
+
+/* The transcript itself: monospace-ish rhythm makes word-by-word updates
+   easier to follow, and it scrolls to the newest line. */
+.live-text {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-y: auto;
+  flex: 1;
+  word-wrap: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Words the recognizer has not committed yet — visibly provisional. */
+.live-interim {
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.live-empty {
+  color: var(--text-dim);
+  font-style: italic;
+}
+
 /* ===== Buffer strip ===== */
 .buffer-strip {
   display: flex;

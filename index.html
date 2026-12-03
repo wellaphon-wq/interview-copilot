@@ -78,6 +78,18 @@
       <button id="reset-btn" class="icon-btn" title="New interview">↺</button>
     </header>
 
+    <!-- Live transcript: what the mic is hearing right now. Sits in the top
+         third so it is readable at a glance without scrolling the chat. -->
+    <section class="live-panel" id="live-panel">
+      <div class="live-head">
+        <span class="live-label" id="live-label">LIVE</span>
+        <span class="live-meta" id="live-meta">mic off</span>
+      </div>
+      <div class="live-text" id="live-text">
+        <span class="live-empty">Tap 🎤 to start listening…</span>
+      </div>
+    </section>
+
     <div class="chat-area" id="chat-area">
       <div class="welcome-msg">
         <p>👋 Ready for your interview!</p>
@@ -90,7 +102,6 @@
         <span class="buffer-dot" id="buffer-dot"></span>
         <span class="buffer-text" id="buffer-text">Not listening</span>
       </div>
-
       <div class="manual-input-row">
         <input type="text" id="manual-input" placeholder="Or type a question manually...">
         <button id="send-manual" class="icon-btn send-btn">➤</button>

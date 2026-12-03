@@ -23,6 +23,9 @@ const state = {
   // an answer. The user taps Answer when they want one.
   transcriptBuffer: '',
   bufferWords: 0,
+  // Words the recognizer has not committed yet. Shown in the live panel and
+  // counted for ANSWER, so the button works before the speaker pauses.
+  interimText: '',
   lastQuestion: '',
   isAsking: false,
   // Wall-clock ms at which the saved token stops being restored; 0 = none.
@@ -46,6 +49,7 @@ function init() {
   loadConfig();
   setupPDF();
   setupSpeech();
+  setupWakeLock();
   bindEvents();
   updateStartBtn();
   updateBufferIndicator();
@@ -169,6 +173,49 @@ async function parsePDF(file) {
   return full.trim();
 }
 
+// --- Screen wake lock -----------------------------------------------------
+
+// iPhones dim and lock quickly, which would freeze recognition mid-interview.
+// The Screen Wake Lock API keeps the display on; it is released automatically
+// when the tab is hidden, so it is re-acquired on visibilitychange.
+let wakeLock = null;
+let wakeLockWanted = false;
+
+async function acquireWakeLock() {
+  if (!('wakeLock' in navigator)) return false;
+  if (wakeLock && !wakeLock.released) return true;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+    return true;
+  } catch (_) {
+    // Battery saver / not allowed / not focused — the browser decides.
+    return false;
+  }
+}
+
+async function releaseWakeLock() {
+  wakeLockWanted = false;
+  if (wakeLock && !wakeLock.released) {
+    try { await wakeLock.release(); } catch (_) { /* already gone */ }
+  }
+  wakeLock = null;
+}
+
+function setupWakeLock() {
+  document.addEventListener('visibilitychange', () => {
+    // Coming back to the tab while the mic is on: re-take the lock.
+    if (document.visibilityState === 'visible' && wakeLockWanted) {
+      acquireWakeLock();
+      // Recognition also dies when the tab is backgrounded; restart it so the
+      // user does not have to notice and tap again.
+      if (state.isRecording && state.recognition) {
+        try { state.recognition.start(); } catch (_) { /* already running */ }
+      }
+    }
+  });
+}
+
 // --- Speech Recognition ---------------------------------------------------
 
 // Technical vocabulary. Two uses:
@@ -286,7 +333,7 @@ function setupSpeech() {
     return;
   }
 
-  let silenceTimer = null;
+  let lastInterim = '';
 
   // Every final chunk is appended to the rolling buffer. Nothing is answered
   // here — an answer only happens when the user taps the Answer button. This is
@@ -326,7 +373,10 @@ function setupSpeech() {
       state.recordingSeconds = 0;
       updateMicUI(true);
       startRecordingTimer();
-      document.getElementById('mic-hint').textContent = 'Listening… Tap again to stop';
+      document.getElementById('mic-hint').textContent = 'Listening — tap ➤ when the question is asked';
+      // Keep the screen awake for as long as we are listening.
+      wakeLockWanted = true;
+      acquireWakeLock();
     };
 
     reco.onend = () => {
@@ -335,6 +385,7 @@ function setupSpeech() {
       stopRecordingTimer();
       stopSilenceTimer();
       document.getElementById('mic-hint').textContent = 'Tap to start listening';
+      releaseWakeLock();
     };
 
     reco.onerror = (e) => {
@@ -364,29 +415,44 @@ function setupSpeech() {
     };
 
     reco.onresult = (e) => {
+      let interim = '';
+      let sawFinal = false;
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i];
         if (result.isFinal) {
           // Final chunk — commit it to the buffer immediately so a tap right
           // after speaking sees the whole sentence.
           appendToBuffer(result[0].transcript);
-          clearTimeout(silenceTimer);
-          silenceTimer = setTimeout(() => {
-            const last = document.getElementById('mic-hint');
-            if (state.isRecording && last) last.textContent = 'Listening — tap ⏹ to stop, ➤ for answer';
-          }, 2500);
+          sawFinal = true;
+        } else {
+          // Interim: the words the recognizer is still chewing on. It has not
+          // committed them yet, but they are already the best guess of what is
+          // being said — showing them is what makes the live panel readable
+          // while someone is still talking, and it lets ANSWER enable before
+          // the speaker pauses.
+          interim += result[0].transcript;
         }
       }
+
+      // An event with no interim text means the provisional words have just been
+      // committed to the buffer — clearing here is what keeps the panel from
+      // showing the same sentence twice.
+      setInterim(interim);
     };
 
     return reco;
   }
 
   function stopSilenceTimer() {
-    clearTimeout(silenceTimer);
-    silenceTimer = null;
+    lastInterim = '';
+    state.interimText = '';
   }
 
+  function setInterim(text) {
+    if (text === lastInterim) return; // recognizer repeats interim verbatim
+    lastInterim = text;
+    applyInterimText(text);
+  }
   state.recognition = createRecognizer();
 }
 
@@ -419,32 +485,113 @@ function updateMicUI(recording) {
 
 // The buffer strip is the only feedback that listening is working: it shows
 // live/off and how much speech has accumulated since the last answer.
+// Interim text arrives many times per second. Repaint is cheap but not free,
+// so it is throttled to ~8 fps — fast enough to look live, cheap enough to keep
+// the main thread free for recognition.
+let _interimPaintAt = 0;
+let _interimPending = '';
+
+function applyInterimText(text) {
+  state.interimText = text;
+  _interimPending = text;
+
+  // ANSWER availability and the word counter must react immediately, not on
+  // the paint throttle.
+  updateAnswerButton();
+  updateLiveMeta();
+
+  const now = performance.now();
+  if (now - _interimPaintAt < 120) return;
+  _interimPaintAt = now;
+  paintLivePanel();
+}
+
+function paintLivePanel() {
+  const box = document.getElementById('live-text');
+  if (!box) return;
+
+  const committed = state.transcriptBuffer || '';
+  const interim = _interimPending || '';
+
+  if (!committed && !interim) {
+    box.innerHTML = '<span class="live-empty">' +
+      (state.isRecording ? 'Listening… say the question' : 'Tap 🎤 to start listening…') +
+      '</span>';
+    return;
+  }
+
+  // Keep the panel readable: show the tail of the committed text (that is where
+  // the current question lives) and the uncommitted words after it.
+  const tail = committed.length > 400 ? '…' + committed.slice(-400) : committed;
+
+  box.textContent = '';
+  if (tail) box.appendChild(document.createTextNode(tail));
+  if (interim) {
+    const span = document.createElement('span');
+    span.className = 'live-interim';
+    span.textContent = (tail ? ' ' : '') + interim;
+    box.appendChild(span);
+  }
+
+  box.scrollTop = box.scrollHeight;
+}
+
+// The live panel header doubles as proof that recognition is alive.
+function updateLiveMeta() {
+  const meta = document.getElementById('live-meta');
+  const label = document.getElementById('live-label');
+  const panel = document.getElementById('live-panel');
+  if (!meta || !label || !panel) return;
+
+  panel.classList.toggle('off', !state.isRecording);
+  label.textContent = state.isRecording ? 'LIVE' : 'PAUSED';
+
+  const interimWords = state.interimText
+    ? state.interimText.split(/\s+/).filter(Boolean).length
+    : 0;
+  const words = state.bufferWords + interimWords;
+  meta.textContent = words > 0
+    ? `${words} words`
+    : (state.isRecording ? 'waiting for speech' : 'mic off');
+}
+
 function updateBufferIndicator() {
   const dot = document.getElementById('buffer-dot');
   const text = document.getElementById('buffer-text');
   if (!dot || !text) return;
 
+  const words = state.bufferWords +
+    (state.interimText ? state.interimText.split(/\s+/).filter(Boolean).length : 0);
+
   dot.classList.toggle('live', state.isRecording);
-  dot.classList.toggle('has-text', state.isRecording && state.bufferWords > 0);
+  dot.classList.toggle('has-text', state.isRecording && words > 0);
 
   if (!state.isRecording) {
-    text.textContent = state.bufferWords > 0
-      ? `Paused — ${state.bufferWords} words captured`
+    text.textContent = words > 0
+      ? `Paused — ${words} words captured`
       : 'Not listening';
-  } else if (state.bufferWords > 0) {
-    text.textContent = `Listening — ${state.bufferWords} words captured`;
+  } else if (words > 0) {
+    text.textContent = `Listening — ${words} words captured`;
   } else {
     text.textContent = 'Listening — waiting for speech';
   }
 
+  updateLiveMeta();
+  paintLivePanel();
   updateAnswerButton();
 }
 
-// ANSWER is enabled only when there is something to answer.
+// ANSWER turns on as soon as any words exist — including words the recognizer
+// has not committed yet. Waiting for a pause is what made the button feel dead
+// while someone was still talking.
 function updateAnswerButton() {
   const btn = document.getElementById('answer-btn');
   if (!btn || state.isAsking) return;
-  const hasContent = state.bufferWords > 0 || document.getElementById('manual-input').value.trim().length > 0;
+  const interimWords = state.interimText
+    ? state.interimText.split(/\s+/).filter(Boolean).length
+    : 0;
+  const hasContent = state.bufferWords > 0 || interimWords > 0 ||
+    document.getElementById('manual-input').value.trim().length > 0;
   btn.disabled = !hasContent;
 }
 
@@ -479,7 +626,12 @@ async function handleTranscript(text) {
 async function requestAnswer(manualText) {
   if (state.isAsking) return;
 
-  const buffer = (state.transcriptBuffer || '').trim();
+  // Fold in the words the recognizer has not committed yet. If the user taps
+  // mid-sentence, that uncommitted tail is exactly the question they want.
+  const interim = (state.interimText || '').trim();
+  let buffer = (state.transcriptBuffer || '').trim();
+  if (interim) buffer = (buffer + ' ' + interim).trim();
+
   if (!buffer && !manualText) {
     addBanner('Nothing heard yet — say the question, then tap ➤ again.', 'info');
     return;
@@ -508,6 +660,8 @@ async function requestAnswer(manualText) {
     // next question, not re-answer this one.
     state.transcriptBuffer = '';
     state.bufferWords = 0;
+    state.interimText = '';
+    _interimPending = '';
     updateBufferIndicator();
   } catch (err) {
     hideTyping();
