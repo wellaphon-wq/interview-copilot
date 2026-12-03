@@ -102,6 +102,114 @@ async function parsePDF(file) {
 
 // --- Speech Recognition ---------------------------------------------------
 
+// Technical vocabulary. Two uses:
+//   1. bias the recognizer (Chrome 130+ phrase hints) so "load balancer"
+//      does not come back as "bouncer";
+//   2. give the model the vocabulary it needs to silently repair whatever the
+//      recognizer still gets wrong.
+const TECH_GLOSSARY = [
+  'load balancer', 'application load balancer', 'network load balancer',
+  'gateway load balancer', 'target group', 'health check', 'auto scaling group',
+  'Kubernetes', 'kubelet', 'kubectl', 'Helm', 'ArgoCD', 'Terraform', 'Ansible',
+  'Docker', 'container', 'pod', 'deployment', 'statefulset', 'daemonset',
+  'ingress', 'service mesh', 'Istio', 'Envoy', 'Prometheus', 'Grafana', 'Loki',
+  'CloudWatch', 'CloudTrail', 'Route 53', 'VPC', 'subnet', 'security group',
+  'IAM', 'S3', 'EC2', 'EKS', 'ECS', 'Lambda', 'RDS', 'DynamoDB', 'SQS', 'SNS',
+  'Kafka', 'Redis', 'PostgreSQL', 'MySQL', 'MongoDB',
+  'CI/CD', 'blue-green deployment', 'canary deployment', 'rollback',
+  'incident response', 'postmortem', 'SLO', 'SLI', 'SLA', 'error budget',
+  'observability', 'latency', 'throughput', 'failover', 'replication',
+  'bastion host', 'VPN', 'DNS', 'TLS', 'mTLS', 'OAuth', 'JWT',
+];
+
+// Resume-flavoured terms on top of the static list: capitalized words and
+// anything that looks like a product/version token (EKS, Route53, Python3).
+function buildPhraseList() {
+  const seen = new Set();
+  const out = [];
+  const push = (term) => {
+    const t = term.trim();
+    if (t.length < 3 || t.length > 60) return;
+    const k = t.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(t);
+  };
+
+  TECH_GLOSSARY.forEach(push);
+
+  const resume = state.resumeText || '';
+  for (const token of resume.split(/[^A-Za-z0-9.+#/-]+/)) {
+    if (token.length < 3) continue;
+    const looksTechnical =
+      /[A-Z]{2,}|[a-z][A-Z]|[0-9]/.test(token) ||
+      TECH_GLOSSARY.some(g => g.toLowerCase() === token.toLowerCase());
+    if (looksTechnical) push(token);
+  }
+
+  return out.slice(0, 240); // recognizer hint lists are bounded in practice
+}
+
+// Chrome ships the SpeechRecognitionPhrase constructor but does not always
+// honour it: some builds accept the property and then refuse to start with
+// "phrases-not-supported". Once that happens we must drop the hints and
+// restart, otherwise the mic stays dead for the whole interview.
+let phraseHintsUnsupported = false;
+
+// Chrome 130+ accepts weighted phrase hints; Safari/Firefox ignore them.
+// Guarded hard: an unsupported or rejecting implementation must not break mic.
+function applyPhraseHints(reco) {
+  if (phraseHintsUnsupported) return 0;
+  if (typeof window.SpeechRecognitionPhrase === 'undefined') return 0;
+  try {
+    const phrases = buildPhraseList()
+      .map(t => {
+        try { return new window.SpeechRecognitionPhrase(t, 1.0); } catch (_) { return null; }
+      })
+      .filter(Boolean);
+    if (!phrases.length) return 0;
+    reco.phrases = phrases;
+    return phrases.length;
+  } catch (_) {
+    phraseHintsUnsupported = true;
+    return 0;
+  }
+}
+
+function dropPhraseHints(reco) {
+  phraseHintsUnsupported = true;
+  try { reco.phrases = []; } catch (_) { /* property may be read-only here */ }
+}
+
+// Deterministic repairs for the mishearings this domain hits constantly.
+// Applied before the request so the user sees what was actually asked, and so
+// the model is not asked to guess from a corrupted sentence. Only mappings that
+// are unambiguous inside a DevOps interview belong here.
+const STT_REPAIRS = [
+  [/\bbouncer(s?)\b/gi, 'balancer$1'],
+  [/\blow balancer(s?)\b/gi, 'load balancer$1'],
+  [/\bkubernets\b|\bkubernetti\b|\bkubernetis\b|\bcubanetes\b/gi, 'Kubernetes'],
+  [/\bcube control\b|\bcube cuddle\b|\bcube cuttle\b/gi, 'kubectl'],
+  [/\bterra form\b|\bterraforme\b/gi, 'Terraform'],
+  [/\bargos\s?cd\b|\bargo\s?cd\b|\bargo city\b/gi, 'ArgoCD'],
+  [/\bdev ops\b/gi, 'DevOps'],
+  // Spelled-out letters only — a bare "i am" must stay a pronoun + verb.
+  [/\bess three\b/gi, 'S3'],
+  [/\bee see two\b/gi, 'EC2'],
+  [/\bee kays\b/gi, 'EKS'],
+  [/\bvee pee see\b/gi, 'VPC'],
+  [/\bi am role\b/gi, 'IAM role'],
+  [/\broute fifty three\b/gi, 'Route 53'],
+  [/\bauto[-\s]?scal(e|ing|er)\b/gi, 'auto scaling'],
+  [/\bci\s?cd\b/gi, 'CI/CD'],
+];
+
+function repairTranscript(text) {
+  let out = text;
+  for (const [re, repl] of STT_REPAIRS) out = out.replace(re, repl);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 function setupSpeech() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
@@ -109,59 +217,96 @@ function setupSpeech() {
     return;
   }
 
-  const reco = new SR();
-  reco.lang = 'en-US';
-  reco.interimResults = true;
-  reco.continuous = true;
-  reco.maxAlternatives = 1;
-
-  reco.onstart = () => {
-    state.isRecording = true;
-    state.recordingSeconds = 0;
-    updateMicUI(true);
-    startRecordingTimer();
-    document.getElementById('mic-hint').textContent = 'Listening… Tap again to stop';
-  };
-
-  reco.onend = () => {
-    state.isRecording = false;
-    updateMicUI(false);
-    stopRecordingTimer();
-    document.getElementById('mic-hint').textContent = 'Tap to start listening';
-  };
-
-  reco.onerror = (e) => {
-    if (e.error === 'aborted' || e.error === 'not-allowed') return;
-    console.error('Speech error:', e.error);
-    addBanner(`Microphone error: ${e.error}`, 'error');
-  };
-
   let finalTranscript = '';
   let silenceTimer = null;
 
-  reco.onresult = (e) => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const result = e.results[i];
-      if (result.isFinal) {
-        finalTranscript += result[0].transcript;
-      } else {
-        interim += result[0].transcript;
+  // Built inside a factory so a failed start can be recovered from: after the
+  // "phrases-not-supported" error the instance is left in a state where start()
+  // throws InvalidStateError, so the only reliable recovery is a fresh
+  // recognizer.
+  function createRecognizer() {
+    const reco = new SR();
+    reco.lang = 'en-US';
+    reco.interimResults = true;
+    reco.continuous = true;
+    reco.maxAlternatives = 1;
+
+    applyPhraseHints(reco);
+
+    reco.onstart = () => {
+      state.isRecording = true;
+      state.recordingSeconds = 0;
+      updateMicUI(true);
+      startRecordingTimer();
+      document.getElementById('mic-hint').textContent = 'Listening… Tap again to stop';
+    };
+
+    reco.onend = () => {
+      state.isRecording = false;
+      updateMicUI(false);
+      stopRecordingTimer();
+      stopSilenceTimer();
+      document.getElementById('mic-hint').textContent = 'Tap to start listening';
+    };
+
+    reco.onerror = (e) => {
+      if (e.error === 'aborted' || e.error === 'not-allowed') return;
+
+      // This browser advertises phrase hints but refuses to run with them.
+      // Swap in a hint-free recognizer. Do NOT auto-start here: a restart from
+      // an error handler is outside the user gesture and leaves the instance
+      // half-started, which makes the next tap throw InvalidStateError. The
+      // user's next tap starts the clean instance instead.
+      if (e.error === 'phrases-not-supported') {
+        const firstTime = !phraseHintsUnsupported;
+        dropPhraseHints(reco);
+        state.recognition = createRecognizer();
+        state.isRecording = false;
+        updateMicUI(false);
+        stopRecordingTimer();
+        document.getElementById('mic-hint').textContent = 'Tap to start listening';
+        if (firstTime) {
+          addBanner('Phrase hints not supported here — tap the mic again.', 'info');
+        }
+        return;
       }
-    }
 
-    // Auto-stop after 2 seconds of silence (once a final result was received)
-    if (finalTranscript.trim()) {
-      clearTimeout(silenceTimer);
-      silenceTimer = setTimeout(() => {
-        reco.stop();
-        handleTranscript(finalTranscript.trim());
-        finalTranscript = '';
-      }, 2000);
-    }
-  };
+      console.error('Speech error:', e.error);
+      addBanner(`Microphone error: ${e.error}`, 'error');
+    };
 
-  state.recognition = reco;
+    reco.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const result = e.results[i];
+        if (result.isFinal) {
+          finalTranscript += result[0].transcript;
+        } else {
+          interim += result[0].transcript;
+        }
+      }
+
+      // Auto-stop after 2 seconds of silence (once a final result was received)
+      if (finalTranscript.trim()) {
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(() => {
+          reco.stop();
+          handleTranscript(finalTranscript.trim());
+          finalTranscript = '';
+        }, 2000);
+      }
+    };
+
+    return reco;
+  }
+
+  function stopSilenceTimer() {
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    finalTranscript = '';
+  }
+
+  state.recognition = createRecognizer();
 }
 
 function startRecordingTimer() {
@@ -192,12 +337,22 @@ function updateMicUI(recording) {
 
 async function handleTranscript(text) {
   if (!text) return;
-  addMessage('user', text);
+  const repaired = repairTranscript(text);
+  // Show the repaired wording so the user sees the question as it was meant;
+  // fall back to the raw transcript when no rule matched and the model is the
+  // only thing that can fix it.
+  const bubble = addMessage('user', repaired && repaired !== text ? repaired : text);
   showTyping();
   try {
-    const answer = await askLLM(text);
+    const res = await askLLM(repaired);
     hideTyping();
-    addMessage('ai', answer);
+    // The model may still have corrected terms the local rules could not catch.
+    // Update this message's own bubble — not "the first .message.user" — or a
+    // follow-up question would rewrite the previous turn.
+    if (res.question && res.question !== repaired && bubble) {
+      bubble.childNodes[0].nodeValue = res.question;
+    }
+    addMessage('ai', res.answer);
   } catch (err) {
     hideTyping();
     addBanner(`API error: ${err.message}`, 'error');
@@ -230,6 +385,9 @@ function apiUrl(path) {
 async function askLLM(question) {
   const url = apiUrl('/chat/completions');
   // OpenAI format: the system prompt is the first message, not a top-level field.
+  // The model does two jobs in one round-trip: repair any remaining speech-to-
+  // text damage in the transcript, then answer. One call keeps latency down,
+  // which matters when the interviewer is waiting.
   // deepseek-4.1-flash is a reasoning model: left on, the thinking trace costs
   // ~2s extra before the first visible word, so it is switched off — answers to
   // interview questions do not need it.
@@ -241,8 +399,24 @@ async function askLLM(question) {
       { role: 'user', content: question },
     ],
     temperature: 0.6,
-    max_tokens: 512,
+    max_tokens: 700,
     reasoning_effort: 'none',
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'interview_reply',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            q: { type: 'string', description: 'The interviewer question with garbled technical terms repaired' },
+            a: { type: 'string', description: 'The candidate answer' },
+          },
+          required: ['q', 'a'],
+          additionalProperties: false,
+        },
+      },
+    },
   });
 
   const controller = new AbortController();
@@ -268,35 +442,53 @@ async function askLLM(question) {
   }
 
   const data = await resp.json();
-  // OpenAI response: choices[0].message.content
-  const answer = (data.choices?.[0]?.message?.content || '').trim();
+  // OpenAI response: choices[0].message.content, now a JSON object {q, a}.
+  const raw = (data.choices?.[0]?.message?.content || '').trim();
 
-  if (!answer) {
+  if (!raw) {
     throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — check the model name`);
   }
 
-  state.chatHistory.push({ role: 'user', text: question });
+  let question_, answer;
+  try {
+    const parsed = JSON.parse(raw);
+    answer = (parsed.a || '').trim();
+    question_ = (parsed.q || '').trim() || question;
+  } catch (_) {
+    // Model ignored the schema — treat the whole reply as the answer.
+    answer = raw;
+    question_ = question;
+  }
+
+  if (!answer) {
+    throw new Error('the model returned an empty answer — try again');
+  }
+
+  state.chatHistory.push({ role: 'user', text: question_ });
   state.chatHistory.push({ role: 'assistant', text: answer });
 
-  return answer;
+  return { question: question_, answer };
 }
 
 function buildSystemPrompt() {
   const resume = state.resumeText || 'No resume loaded';
-  return `You are a technical specialist on a job interview. Your task is to convincingly answer the interviewer's questions as if you are the actual candidate.
+  const glossary = TECH_GLOSSARY.join(', ');
+  return `You assist a DevOps/SRE candidate who is live in a technical interview. Their questions reach you as raw speech-to-text, so technical terms are often misheard ("application bouncer" = "application load balancer").
 
-Data from your real resume:
+Do two things:
+
+STEP 1 — repair the transcript. Rewrite the user's message as the sentence that was actually spoken, replacing misheard technical terms with the correct term from the glossary below or from standard DevOps vocabulary. Change ONLY the garbled words: keep the speaker's wording, grammar and intent identical. Do not add greetings, do not answer in this step.
+
+STEP 2 — answer as the candidate, convincingly and not overconfidently, grounded in the resume facts: experience, technologies, projects. If a question is outside the resume, answer from general knowledge but stay careful. NEVER reveal you are an AI and never say "in my resume" — say "I worked with..." or "I have experience with...". Keep it to 2–5 sentences; slightly longer only for complex questions. Always answer in English.
+
+Return JSON only: {"q": "<repaired question>", "a": "<your answer>"}.
+
+Glossary: ${glossary}
+
+Data from the candidate's real resume:
 --- RESUME ---
 ${resume}
---- END RESUME ---
-
-Rules:
-1. Answer as a real candidate — confidently but not overconfident.
-2. Base your answers on facts from the resume: experience, technologies, projects.
-3. If a question is outside the resume scope, answer based on general knowledge, but be careful.
-4. NEVER reveal that you are an AI. Never say "in my resume" — say "I worked with..." or "I have experience with...".
-5. Keep answers concise and to the point, 2–5 sentences. For complex questions, go slightly longer.
-6. ALWAYS answer in English.`;
+--- END RESUME ---`;
 }
 
 // --- Screen management ----------------------------------------------------
@@ -370,6 +562,9 @@ function addMessage(role, text) {
 
   chat.appendChild(wrapper);
   scrollToBottom();
+  // Returned so callers can rewrite this exact bubble later (childNodes[0] is
+  // the text node; the timestamp span is appended after it).
+  return bubble;
 }
 
 function showTyping() {
@@ -506,10 +701,16 @@ function bindEvents() {
       return;
     }
     if (state.isRecording) {
-      state.recognition.stop();
+      try { state.recognition.stop(); } catch (_) { /* already stopped */ }
     } else {
-      state.recognition.start();
-      // Browser requires user-gesture for SpeechRecognition; button click satisfies this
+      // Browser requires a user gesture for SpeechRecognition; the click
+      // satisfies it. A throw here means the instance is mid-start — ignore it
+      // rather than surfacing a raw DOM error mid-interview.
+      try {
+        state.recognition.start();
+      } catch (e) {
+        if (e.name !== 'InvalidStateError') throw e;
+      }
     }
   });
 
