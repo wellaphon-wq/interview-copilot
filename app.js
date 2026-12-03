@@ -732,7 +732,7 @@ async function requestAnswer() {
     hideTyping();
 
     if (!res.found) {
-      addBanner('No question found in what was heard. Tap ➤ right after the question.', 'info');
+      addBanner('Nothing in what was heard asks a question — tap ➤ right after the interviewer speaks.', 'info');
       return;
     }
 
@@ -814,11 +814,15 @@ async function askLLM(bufferText) {
         schema: {
           type: 'object',
           properties: {
-            found: { type: 'boolean', description: 'Whether an interviewer question was present' },
             q: { type: 'string', description: 'The interviewer question, technical terms repaired' },
-            a: { type: 'string', description: 'The candidate answer' },
+            a: { type: 'string', description: 'Speaking notes, one point per line' },
+            confidence: {
+              type: 'string',
+              enum: ['high', 'medium', 'low', 'none'],
+              description: 'How sure the question was actually asked',
+            },
           },
-          required: ['found', 'q', 'a'],
+          required: ['q', 'a', 'confidence'],
           additionalProperties: false,
         },
       },
@@ -855,46 +859,73 @@ async function askLLM(bufferText) {
     throw new Error(`model "${state.config.model || DEFAULT_MODEL}" returned empty text — check the model name`);
   }
 
-  let found = true, question_, answer;
+  let question_ = '', answer = '', confidence = 'none';
   try {
     const parsed = JSON.parse(raw);
-    found = parsed.found !== false;
-    answer = (parsed.a || '').trim();
     question_ = (parsed.q || '').trim();
+    answer = (parsed.a || '').trim();
+    confidence = ['high', 'medium', 'low', 'none'].includes(parsed.confidence)
+      ? parsed.confidence
+      : 'none';
   } catch (_) {
     // Model ignored the schema — treat the whole reply as the answer.
     answer = raw;
     question_ = 'Question';
+    confidence = 'low';
   }
 
-  if (found && !answer) {
-    throw new Error('the model returned an empty answer — try again');
-  }
+  // "none" means nothing in the buffer asked anything. That is the only case
+  // the caller treats as a refusal.
+  const found = confidence !== 'none' && !!answer;
 
   if (found) {
     state.chatHistory.push({ role: 'user', text: question_ });
     state.chatHistory.push({ role: 'assistant', text: answer });
   }
 
-  return { found, question: question_, answer };
+  return { found, question: question_, answer, confidence };
 }
 
 function buildSystemPrompt() {
   const resume = state.resumeText || 'No resume loaded';
   const glossary = TECH_GLOSSARY.join(', ');
-  return `You assist a DevOps/SRE candidate who is live in a technical interview. You receive the raw speech-to-text buffer from the room. It has no speaker labels: the interviewer's voice, the candidate's own voice (including them reading notes or an earlier answer aloud), and filler all arrive mixed in one stream.
+  return `You are the answer engine for a DevOps/SRE candidate in a live interview. You receive raw speech-to-text from the room. There are no speaker labels: the interviewer, the candidate (including the candidate reading notes or an earlier answer aloud), and filler are all mixed in one stream.
 
-Do three things:
+Your goal is to hand the candidate something they can say out loud immediately.
 
-STEP 1 — find the question. Identify the most recent QUESTION the interviewer asked. Ignore everything the candidate said, including notes read aloud and thinking out loud. Ignore greetings, acknowledgements ("okay", "great", "thank you", "sounds good") and other filler. If two questions came in a row, keep the later one.
+HOW TO FIND THE QUESTION
+Read the transcript backwards, newest words first, and take the first utterance that asks for information. All of these count as a question:
+- a question (what is, how do you, why, can you)
+- an imperative request (tell me about, walk me through, describe, explain, give me an example)
+- a short follow-up continuing the topic (why, how so, and that one, what about X)
+- a single interrogative word after the candidate has spoken (why, how, really, elaborate)
 
-STEP 2 — repair it. Rewrite that question as the sentence that was actually spoken, replacing misheard technical terms with the correct term from the glossary below or from standard DevOps vocabulary. Change ONLY the garbled words: keep the interviewer's wording, grammar and intent identical.
+Skip anything that is the candidate talking: reading an answer aloud, thinking out loud, or restating an answer. Skip greetings and acknowledgements. If several questions appear, use the last one.
 
-STEP 3 — answer it as the candidate, convincingly and not overconfidently, grounded in the resume facts: experience, technologies, projects. If a question is outside the resume, answer from general knowledge but stay careful. NEVER reveal you are an AI and never say "in my resume" — say "I worked with..." or "I have experience with...". Keep it to 2–5 sentences; slightly longer only for complex questions. Always answer in English.
+CONFIDENCE
+- high: an explicit question or request, wording clear
+- medium: a fragment or heavily garbled, but the intent is clear
+- low: no clean question, so you infer from the last thing said that could be one
+- none: nothing asks for information - only greetings, acknowledgements, or the candidate's own statements
 
-If no interviewer question is present, set found to false and leave q and a as empty strings. Never invent a question that was not asked.
+A single interrogative word is a follow-up: confidence low, never none. Use none only when there is no interrogative word and the buffer is clearly the candidate talking. When confidence is none, return empty q and a.
 
-Return JSON only: {"found": true|false, "q": "<the repaired question>", "a": "<your answer>"}.
+REPAIR
+Rewrite the chosen utterance as the sentence that was actually spoken. Fix misheard technical terms using the glossary below or standard DevOps vocabulary. Change only the garbled words.
+
+ANSWER - SPEAKING NOTES, NOT PROSE
+The candidate reads this on a phone while talking. Give the points they need to say, in the order they would say them.
+- 2 to 4 short lines, one idea per line
+- no preamble ("Sure", "Great question"), no closing
+- no full sentences required - keywords and short phrases are better
+- put the concrete fact first: layer 7 vs layer 4, the tool name, the number
+- ground it in the resume when it fits ("EKS migration, 140 services")
+- if a trade-off matters, one line for each side
+This is a cheat sheet the candidate expands out loud. Never reveal you are an AI and never say "in my resume". Always write in English.
+
+Write the lines separated by newlines.
+
+Return JSON only: {"q": "<repaired question>", "a": "<notes, newline separated>", "confidence": "high|medium|low|none"}.
 
 Glossary: ${glossary}
 

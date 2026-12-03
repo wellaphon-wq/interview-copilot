@@ -326,6 +326,9 @@ html, body {
   font-size: 15px;
   line-height: 1.55;
   word-wrap: break-word;
+  /* Answers arrive as speaking notes, one point per line. Without pre-wrap the
+     browser collapses those newlines and the notes read as one blob. */
+  white-space: pre-wrap;
   animation: fadeUp 0.25s ease-out;
 }
 
