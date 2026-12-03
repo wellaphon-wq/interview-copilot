@@ -5,6 +5,11 @@
 
 const LS_KEY = 'ic_config';
 
+// How long a saved token stays usable. The token is kept in localStorage so a
+// reload mid-interview does not force re-typing it on a phone; after this
+// window it is dropped and must be entered again.
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+
 // App state
 const state = {
   resumeText: '',
@@ -20,6 +25,10 @@ const state = {
   bufferWords: 0,
   lastQuestion: '',
   isAsking: false,
+  // Wall-clock ms at which the saved token stops being restored; 0 = none.
+  sessionExpiresAt: 0,
+  // True when a previously saved token was dropped because its TTL lapsed.
+  sessionExpired: false,
 };
 
 // Past turns sent back to the model. The resume always lives in the system
@@ -40,6 +49,9 @@ function init() {
   bindEvents();
   updateStartBtn();
   updateBufferIndicator();
+  updateSessionHint();
+  // Keep the "expires in …" hint honest while the setup screen is open.
+  setInterval(updateSessionHint, 60000);
 }
 
 // --- Config (localStorage) ------------------------------------------------
@@ -66,7 +78,22 @@ function loadConfig() {
       // Ignore stale defaults from earlier deploys so the new default shows through
       document.getElementById('model').value = cfg.model;
     }
-    // Token is NOT restored for security
+
+    // Restore the token only while it is still inside its TTL.
+    if (cfg.token && cfg.savedAt) {
+      const age = Date.now() - cfg.savedAt;
+      if (age >= 0 && age < SESSION_TTL_MS) {
+        state.config.token = cfg.token;
+        document.getElementById('api-token').value = cfg.token;
+        state.sessionExpiresAt = cfg.savedAt + SESSION_TTL_MS;
+      } else {
+        // Expired — drop the token but keep url/model.
+        const { token: _drop, savedAt: _drop2, ...rest } = cfg;
+        localStorage.setItem(LS_KEY, JSON.stringify(rest));
+        state.sessionExpiresAt = 0;
+        state.sessionExpired = true;
+      }
+    }
   } catch (_) { /* ignore */ }
 }
 
@@ -74,9 +101,35 @@ function saveConfig() {
   const cfg = {
     baseUrl: state.config.baseUrl,
     model: state.config.model,
-    // token is never persisted
   };
+  // Persist the token with a timestamp so loadConfig can enforce the TTL.
+  if (state.config.token) {
+    cfg.token = state.config.token;
+    cfg.savedAt = Date.now();
+    state.sessionExpiresAt = cfg.savedAt + SESSION_TTL_MS;
+    state.sessionExpired = false;
+  }
   localStorage.setItem(LS_KEY, JSON.stringify(cfg));
+}
+
+// Human-readable remaining session time, for the setup screen hint.
+function sessionRemainingText() {
+  if (state.sessionExpired && !state.sessionExpiresAt) {
+    return 'Saved token expired after 1 day — enter it again.';
+  }
+  if (!state.sessionExpiresAt) return '';
+  const left = state.sessionExpiresAt - Date.now();
+  if (left <= 0) return 'Saved token expired after 1 day — enter it again.';
+  const hours = Math.floor(left / 3600000);
+  const mins = Math.floor((left % 3600000) / 60000);
+  if (hours >= 1) return `Token saved on this device — expires in ${hours}h ${mins}m.`;
+  return `Token saved on this device — expires in ${mins}m.`;
+}
+
+function updateSessionHint() {
+  const el = document.getElementById('session-hint');
+  if (!el) return;
+  el.textContent = sessionRemainingText();
 }
 
 function readConfigFromForm() {
@@ -642,7 +695,10 @@ function confirmResume() {
     alert('Resume text cannot be empty. Upload a PDF or paste text.');
     return;
   }
+  // The token was read into state when the form was submitted; persist it with
+  // a timestamp so a mid-interview reload restores it for up to SESSION_TTL_MS.
   saveConfig();
+  updateSessionHint();
   showScreen('interview-screen');
   checkApiConnection();
 }
@@ -813,6 +869,12 @@ function bindEvents() {
         </div>`;
       document.getElementById('manual-input').value = '';
       document.getElementById('api-token').value = '';
+      // Starting a new interview also forgets the saved token, so a shared
+      // device does not carry the previous session forward.
+      state.config.token = '';
+      state.sessionExpiresAt = 0;
+      localStorage.removeItem(LS_KEY);
+      updateSessionHint();
       state.transcriptBuffer = '';
       state.bufferWords = 0;
       state.lastQuestion = '';
